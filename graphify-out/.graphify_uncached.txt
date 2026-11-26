@@ -1,0 +1,7 @@
+D:\AI ML learning\Voice Agent\README.md
+D:\AI ML learning\Voice Agent\docs\API_DESIGN.md
+D:\AI ML learning\Voice Agent\docs\ARCHITECTURE.md
+D:\AI ML learning\Voice Agent\docs\DATABASE_DESIGN.md
+D:\AI ML learning\Voice Agent\docs\PRODUCTION_RUNBOOK.md
+D:\AI ML learning\Voice Agent\docs\VOICE_PIPELINE.md
+D:\AI ML learning\Voice Agent\implementation.md

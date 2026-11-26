@@ -1,0 +1,47 @@
+[project]
+name = "voice-agent-backend"
+version = "0.1.0"
+description = "Control plane backend for Enterprise AI Voice Sales Agent Platform"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "pydantic>=2.9.0",
+    "pydantic-settings>=2.6.0",
+    "email-validator>=2.2.0",
+    "sqlalchemy[asyncio]>=2.0.36",
+    "asyncpg>=0.30.0",
+    "alembic>=1.14.0",
+    "pgvector>=0.3.6",
+    "pyjwt>=2.9.0",
+    "pwdlib[argon2]>=0.2.1",
+    "cryptography>=43.0.0",
+    "structlog>=24.4.0",
+    "redis>=5.2.0",
+    "arq>=0.26.1",
+    "livekit-api>=1.0.0",
+    "pypdf>=5.0.0",
+    "python-docx>=1.1.0",
+    "python-multipart>=0.0.12",
+    "httpx>=0.27.2",
+    "mcp>=1.0.0",
+    "tzdata>=2024.2",
+    "composio-core>=0.7.22",
+]
+
+[dependency-groups]
+dev = [
+    "ruff>=0.7.0",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["app"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC"]
+ignore = ["B008"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app"]

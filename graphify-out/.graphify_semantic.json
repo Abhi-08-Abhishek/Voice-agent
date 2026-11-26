@@ -1,0 +1,989 @@
+{
+  "nodes": [
+    {
+      "id": "readme_platform_overview",
+      "label": "Enterprise AI Voice Sales Agent Platform Overview",
+      "file_type": "document",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\README.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "readme_documentation_index",
+      "label": "Platform Documentation Index",
+      "file_type": "document",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\README.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "readme_quick_start",
+      "label": "Quick Start Guide",
+      "file_type": "document",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\README.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "docs_api_design_api_overview",
+      "label": "API Design Overview",
+      "file_type": "document",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\API_DESIGN.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "docs_api_design_health_auth_endpoints",
+      "label": "Health and Authentication API Endpoints",
+      "file_type": "concept",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\API_DESIGN.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "docs_api_design_provider_telephony_endpoints",
+      "label": "Provider Configurations and Telephony Trunks Endpoints",
+      "file_type": "concept",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\API_DESIGN.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "docs_api_design_agent_versioning_endpoints",
+      "label": "Voice Agents and Versioning Endpoints",
+      "file_type": "concept",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\API_DESIGN.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "docs_api_design_sandbox_calls_endpoints",
+      "label": "WebRTC Sandbox and Live Calls Endpoints",
+      "file_type": "concept",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\API_DESIGN.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "docs_api_design_knowledge_mcp_endpoints",
+      "label": "Knowledge Base and MCP Tool Registry Endpoints",
+      "file_type": "concept",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\API_DESIGN.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "docs_api_design_campaign_analytics_endpoints",
+      "label": "Leads, Consent, Campaigns and Analytics Endpoints",
+      "file_type": "concept",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\API_DESIGN.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "docs_architecture_system_architecture",
+      "label": "System Architecture Specification",
+      "file_type": "document",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\ARCHITECTURE.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "docs_architecture_runtime_topology",
+      "label": "Modular Monolith Runtime Topology",
+      "file_type": "concept",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\ARCHITECTURE.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "docs_architecture_fastapi_control_plane",
+      "label": "FastAPI Control Plane Component",
+      "file_type": "concept",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\ARCHITECTURE.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "docs_architecture_livekit_voice_worker",
+      "label": "LiveKit Voice Agent Worker Component",
+      "file_type": "concept",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\ARCHITECTURE.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "docs_architecture_arq_background_worker",
+      "label": "ARQ Background Worker Component",
+      "file_type": "concept",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\ARCHITECTURE.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "docs_architecture_nextjs_frontend",
+      "label": "Next.js SaaS Frontend Component",
+      "file_type": "concept",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\ARCHITECTURE.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "docs_architecture_twilio_livekit_sip",
+      "label": "Twilio Elastic SIP to LiveKit SIP Integration",
+      "file_type": "concept",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\ARCHITECTURE.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "docs_architecture_india_compliance",
+      "label": "India Data Residency and Telecom Regulatory Architecture",
+      "file_type": "rationale",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\ARCHITECTURE.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "docs_database_design_database_design",
+      "label": "Database Design Specification",
+      "file_type": "document",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\DATABASE_DESIGN.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "docs_database_design_identity_governance",
+      "label": "Identity and Governance Data Domain",
+      "file_type": "concept",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\DATABASE_DESIGN.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "docs_database_design_providers_telephony",
+      "label": "Provider Configurations and Telephony Trunks Schema",
+      "file_type": "concept",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\DATABASE_DESIGN.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "docs_database_design_ai_agents_config",
+      "label": "AI Agents and Versioning Schema",
+      "file_type": "concept",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\DATABASE_DESIGN.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "docs_database_design_knowledge_base_rag",
+      "label": "Knowledge Base and Vector Chunks Schema",
+      "file_type": "concept",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\DATABASE_DESIGN.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "docs_database_design_leads_consent_campaigns",
+      "label": "Leads, Consent, Suppression List and Campaigns Schema",
+      "file_type": "concept",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\DATABASE_DESIGN.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "docs_database_design_call_sessions_metrics",
+      "label": "Call Sessions, Transcripts, Recordings and Measured Metrics Schema",
+      "file_type": "concept",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\DATABASE_DESIGN.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "docs_production_runbook_runbook",
+      "label": "Production Deployment and Operations Runbook",
+      "file_type": "document",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\PRODUCTION_RUNBOOK.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "docs_production_runbook_secrets_management",
+      "label": "Production Secrets and Key Encryption",
+      "file_type": "concept",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\PRODUCTION_RUNBOOK.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "docs_production_runbook_db_migrations",
+      "label": "PostgreSQL, pgvector and ARQ Worker Production Operations",
+      "file_type": "concept",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\PRODUCTION_RUNBOOK.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "docs_production_runbook_telephony_voice_scaling",
+      "label": "Twilio SIP and LiveKit Worker Scaling Operations",
+      "file_type": "concept",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\PRODUCTION_RUNBOOK.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "docs_production_runbook_observability_alerting",
+      "label": "Observability, Health Probes and Prometheus Alerting",
+      "file_type": "concept",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\PRODUCTION_RUNBOOK.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "docs_production_runbook_dpdp_compliance",
+      "label": "DPDP Act 2023 Compliance and Right to Erasure Workflows",
+      "file_type": "rationale",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\PRODUCTION_RUNBOOK.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "docs_voice_pipeline_voice_pipeline",
+      "label": "Real-Time Voice Pipeline Design",
+      "file_type": "document",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\VOICE_PIPELINE.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "docs_voice_pipeline_engine_modes",
+      "label": "Cascaded vs Realtime Multimodal Engine Modes",
+      "file_type": "concept",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\VOICE_PIPELINE.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "docs_voice_pipeline_provider_matrix",
+      "label": "Multilingual Voice AI Provider Matrix",
+      "file_type": "concept",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\VOICE_PIPELINE.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "docs_voice_pipeline_turn_lifecycle",
+      "label": "Turn Lifecycle, Semantic Turn Detection and Barge-In Handling",
+      "file_type": "concept",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\VOICE_PIPELINE.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "docs_voice_pipeline_latency_observability",
+      "label": "Voice Latency Budget and Langfuse Telemetry",
+      "file_type": "concept",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\VOICE_PIPELINE.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "implementation_master_specification",
+      "label": "Enterprise AI Voice Sales Agent Master Specification",
+      "file_type": "document",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\implementation.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "implementation_phased_delivery_workflow",
+      "label": "Phased Delivery Workflow (Phases 0 through 6)",
+      "file_type": "concept",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\implementation.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "implementation_tech_stack",
+      "label": "Approved Technology Stack",
+      "file_type": "concept",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\implementation.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "implementation_agent_management_module",
+      "label": "Module A: Agent Management",
+      "file_type": "concept",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\implementation.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "implementation_campaign_management_module",
+      "label": "Module B: Campaign Management",
+      "file_type": "concept",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\implementation.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "implementation_lead_management_module",
+      "label": "Module C: Lead Management and Compliance",
+      "file_type": "concept",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\implementation.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "implementation_voice_engine_module",
+      "label": "Module D: Real-Time Voice Engine",
+      "file_type": "concept",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\implementation.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "implementation_sales_intelligence_module",
+      "label": "Module E: Sales Conversation Intelligence",
+      "file_type": "concept",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\implementation.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "implementation_rag_mcp_module",
+      "label": "Module F: Knowledge Base RAG and MCP Tool Integration",
+      "file_type": "concept",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\implementation.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "implementation_call_history_analytics_module",
+      "label": "Module G: Call History, Live Monitoring and Analytics",
+      "file_type": "concept",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\implementation.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "implementation_security_compliance_rules",
+      "label": "Security, Regulatory Compliance and Development Rules",
+      "file_type": "rationale",
+      "source_file": "D:\\AI ML learning\\Voice Agent\\implementation.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    }
+  ],
+  "edges": [
+    {
+      "source": "readme_documentation_index",
+      "target": "docs_architecture_system_architecture",
+      "relation": "references",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\README.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "readme_documentation_index",
+      "target": "docs_voice_pipeline_voice_pipeline",
+      "relation": "references",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\README.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "readme_documentation_index",
+      "target": "docs_database_design_database_design",
+      "relation": "references",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\README.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "readme_documentation_index",
+      "target": "docs_api_design_api_overview",
+      "relation": "references",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\README.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "readme_documentation_index",
+      "target": "docs_production_runbook_runbook",
+      "relation": "references",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\README.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "readme_documentation_index",
+      "target": "implementation_master_specification",
+      "relation": "references",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\README.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "docs_architecture_system_architecture",
+      "target": "implementation_master_specification",
+      "relation": "conceptually_related_to",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\ARCHITECTURE.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "docs_architecture_runtime_topology",
+      "target": "docs_architecture_fastapi_control_plane",
+      "relation": "references",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\ARCHITECTURE.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "docs_architecture_runtime_topology",
+      "target": "docs_architecture_livekit_voice_worker",
+      "relation": "references",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\ARCHITECTURE.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "docs_architecture_runtime_topology",
+      "target": "docs_architecture_arq_background_worker",
+      "relation": "references",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\ARCHITECTURE.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "docs_architecture_runtime_topology",
+      "target": "docs_architecture_nextjs_frontend",
+      "relation": "references",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\ARCHITECTURE.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "docs_architecture_runtime_topology",
+      "target": "docs_architecture_twilio_livekit_sip",
+      "relation": "references",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\ARCHITECTURE.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "docs_architecture_fastapi_control_plane",
+      "target": "docs_api_design_api_overview",
+      "relation": "implements",
+      "confidence": "INFERRED",
+      "confidence_score": 0.95,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\ARCHITECTURE.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "docs_architecture_livekit_voice_worker",
+      "target": "docs_voice_pipeline_turn_lifecycle",
+      "relation": "implements",
+      "confidence": "INFERRED",
+      "confidence_score": 0.95,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\ARCHITECTURE.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "docs_architecture_livekit_voice_worker",
+      "target": "implementation_voice_engine_module",
+      "relation": "implements",
+      "confidence": "INFERRED",
+      "confidence_score": 0.95,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\ARCHITECTURE.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "docs_architecture_arq_background_worker",
+      "target": "implementation_campaign_management_module",
+      "relation": "implements",
+      "confidence": "INFERRED",
+      "confidence_score": 0.85,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\ARCHITECTURE.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "docs_database_design_database_design",
+      "target": "docs_architecture_runtime_topology",
+      "relation": "shares_data_with",
+      "confidence": "INFERRED",
+      "confidence_score": 0.95,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\DATABASE_DESIGN.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "docs_database_design_ai_agents_config",
+      "target": "docs_api_design_agent_versioning_endpoints",
+      "relation": "shares_data_with",
+      "confidence": "INFERRED",
+      "confidence_score": 0.95,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\DATABASE_DESIGN.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "docs_database_design_providers_telephony",
+      "target": "docs_api_design_provider_telephony_endpoints",
+      "relation": "shares_data_with",
+      "confidence": "INFERRED",
+      "confidence_score": 0.95,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\DATABASE_DESIGN.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "docs_database_design_leads_consent_campaigns",
+      "target": "docs_api_design_campaign_analytics_endpoints",
+      "relation": "shares_data_with",
+      "confidence": "INFERRED",
+      "confidence_score": 0.95,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\DATABASE_DESIGN.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "docs_database_design_call_sessions_metrics",
+      "target": "docs_api_design_sandbox_calls_endpoints",
+      "relation": "shares_data_with",
+      "confidence": "INFERRED",
+      "confidence_score": 0.95,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\DATABASE_DESIGN.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "docs_database_design_knowledge_base_rag",
+      "target": "docs_api_design_knowledge_mcp_endpoints",
+      "relation": "shares_data_with",
+      "confidence": "INFERRED",
+      "confidence_score": 0.95,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\DATABASE_DESIGN.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "docs_database_design_identity_governance",
+      "target": "docs_api_design_health_auth_endpoints",
+      "relation": "shares_data_with",
+      "confidence": "INFERRED",
+      "confidence_score": 0.95,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\DATABASE_DESIGN.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "docs_voice_pipeline_voice_pipeline",
+      "target": "docs_architecture_livekit_voice_worker",
+      "relation": "conceptually_related_to",
+      "confidence": "INFERRED",
+      "confidence_score": 0.95,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\VOICE_PIPELINE.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "docs_voice_pipeline_engine_modes",
+      "target": "docs_database_design_ai_agents_config",
+      "relation": "conceptually_related_to",
+      "confidence": "INFERRED",
+      "confidence_score": 0.95,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\VOICE_PIPELINE.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "docs_voice_pipeline_turn_lifecycle",
+      "target": "implementation_sales_intelligence_module",
+      "relation": "conceptually_related_to",
+      "confidence": "INFERRED",
+      "confidence_score": 0.85,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\VOICE_PIPELINE.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "docs_voice_pipeline_latency_observability",
+      "target": "docs_database_design_call_sessions_metrics",
+      "relation": "shares_data_with",
+      "confidence": "INFERRED",
+      "confidence_score": 0.95,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\VOICE_PIPELINE.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "docs_voice_pipeline_turn_lifecycle",
+      "target": "docs_voice_pipeline_provider_matrix",
+      "relation": "references",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\VOICE_PIPELINE.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "docs_architecture_twilio_livekit_sip",
+      "target": "docs_production_runbook_telephony_voice_scaling",
+      "relation": "implements",
+      "confidence": "INFERRED",
+      "confidence_score": 0.85,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\ARCHITECTURE.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "docs_architecture_twilio_livekit_sip",
+      "target": "docs_database_design_providers_telephony",
+      "relation": "shares_data_with",
+      "confidence": "INFERRED",
+      "confidence_score": 0.95,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\ARCHITECTURE.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "docs_architecture_india_compliance",
+      "target": "docs_database_design_leads_consent_campaigns",
+      "relation": "rationale_for",
+      "confidence": "INFERRED",
+      "confidence_score": 0.95,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\ARCHITECTURE.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "docs_architecture_india_compliance",
+      "target": "docs_production_runbook_dpdp_compliance",
+      "relation": "rationale_for",
+      "confidence": "INFERRED",
+      "confidence_score": 0.95,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\ARCHITECTURE.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "implementation_security_compliance_rules",
+      "target": "docs_production_runbook_secrets_management",
+      "relation": "rationale_for",
+      "confidence": "INFERRED",
+      "confidence_score": 0.95,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\implementation.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "docs_production_runbook_dpdp_compliance",
+      "target": "implementation_lead_management_module",
+      "relation": "implements",
+      "confidence": "INFERRED",
+      "confidence_score": 0.85,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\PRODUCTION_RUNBOOK.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "implementation_master_specification",
+      "target": "implementation_phased_delivery_workflow",
+      "relation": "references",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\implementation.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "implementation_master_specification",
+      "target": "implementation_tech_stack",
+      "relation": "references",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\implementation.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "implementation_agent_management_module",
+      "target": "docs_database_design_ai_agents_config",
+      "relation": "implements",
+      "confidence": "INFERRED",
+      "confidence_score": 0.95,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\implementation.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "implementation_campaign_management_module",
+      "target": "docs_database_design_leads_consent_campaigns",
+      "relation": "implements",
+      "confidence": "INFERRED",
+      "confidence_score": 0.95,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\implementation.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "implementation_rag_mcp_module",
+      "target": "docs_database_design_knowledge_base_rag",
+      "relation": "implements",
+      "confidence": "INFERRED",
+      "confidence_score": 0.95,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\implementation.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "implementation_call_history_analytics_module",
+      "target": "docs_database_design_call_sessions_metrics",
+      "relation": "implements",
+      "confidence": "INFERRED",
+      "confidence_score": 0.95,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\implementation.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "docs_production_runbook_dpdp_compliance",
+      "target": "docs_architecture_india_compliance",
+      "relation": "semantically_similar_to",
+      "confidence": "INFERRED",
+      "confidence_score": 0.85,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\PRODUCTION_RUNBOOK.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "docs_voice_pipeline_latency_observability",
+      "target": "docs_production_runbook_observability_alerting",
+      "relation": "semantically_similar_to",
+      "confidence": "INFERRED",
+      "confidence_score": 0.75,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\VOICE_PIPELINE.md",
+      "source_location": null,
+      "weight": 1.0
+    }
+  ],
+  "hyperedges": [
+    {
+      "id": "real_time_voice_execution_flow",
+      "label": "Real-Time Voice Call Audio Pipeline and Turn Execution",
+      "nodes": [
+        "docs_architecture_livekit_voice_worker",
+        "docs_voice_pipeline_turn_lifecycle",
+        "docs_voice_pipeline_provider_matrix",
+        "docs_voice_pipeline_latency_observability"
+      ],
+      "relation": "implement",
+      "confidence": "INFERRED",
+      "confidence_score": 0.95,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\VOICE_PIPELINE.md"
+    },
+    {
+      "id": "regulatory_compliance_and_dpdp_pipeline",
+      "label": "India Telephony and DPDP Compliance Governance Flow",
+      "nodes": [
+        "docs_architecture_india_compliance",
+        "docs_database_design_leads_consent_campaigns",
+        "docs_production_runbook_dpdp_compliance",
+        "implementation_security_compliance_rules"
+      ],
+      "relation": "participate_in",
+      "confidence": "INFERRED",
+      "confidence_score": 0.95,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\PRODUCTION_RUNBOOK.md"
+    },
+    {
+      "id": "outbound_campaign_dialing_subsystem",
+      "label": "Outbound Campaign Dialing and Background Processing Architecture",
+      "nodes": [
+        "docs_architecture_arq_background_worker",
+        "docs_database_design_leads_consent_campaigns",
+        "implementation_campaign_management_module",
+        "docs_architecture_twilio_livekit_sip"
+      ],
+      "relation": "participate_in",
+      "confidence": "INFERRED",
+      "confidence_score": 0.95,
+      "source_file": "D:\\AI ML learning\\Voice Agent\\docs\\ARCHITECTURE.md"
+    }
+  ],
+  "input_tokens": 0,
+  "output_tokens": 0
+}
