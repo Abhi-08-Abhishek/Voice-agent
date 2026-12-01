@@ -12,6 +12,8 @@ export interface AgentBlueprint {
   qualificationSchema: QualificationField[];
 }
 
+
+
 export const AGENT_BLUEPRINTS: AgentBlueprint[] = [
   {
     id: "ecommerce",
