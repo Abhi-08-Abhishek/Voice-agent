@@ -16,8 +16,10 @@ from livekit.protocol import egress as proto_egress
 from livekit.protocol import models as proto_models
 from livekit.protocol import room as proto_room
 from livekit.protocol import sip as proto_sip
+from sqlalchemy import case, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agent_core.constants import TWILIO_API_BASE
 from app.core.config import Settings
 from app.core.exceptions import NotFoundError, ValidationDomainError
 from app.core.security import SecretCipher
@@ -47,7 +49,7 @@ async def detect_twilio_phone_number(account_sid: str, auth_token: str) -> str |
     async with httpx.AsyncClient() as client:
         try:
             r = await client.get(
-                f"https://api.twilio.com/2010-04-01/Accounts/{account_sid}/IncomingPhoneNumbers.json?PageSize=1",
+                f"{TWILIO_API_BASE}/Accounts/{account_sid}/IncomingPhoneNumbers.json?PageSize=1",
                 auth=(account_sid, auth_token),
                 timeout=5.0,
             )
@@ -60,7 +62,7 @@ async def detect_twilio_phone_number(account_sid: str, auth_token: str) -> str |
 
         try:
             r = await client.get(
-                f"https://api.twilio.com/2010-04-01/Accounts/{account_sid}/OutgoingCallerIds.json?PageSize=1",
+                f"{TWILIO_API_BASE}/Accounts/{account_sid}/OutgoingCallerIds.json?PageSize=1",
                 auth=(account_sid, auth_token),
                 timeout=5.0,
             )
@@ -73,7 +75,7 @@ async def detect_twilio_phone_number(account_sid: str, auth_token: str) -> str |
 
         try:
             r = await client.get(
-                f"https://api.twilio.com/2010-04-01/Accounts/{account_sid}/Calls.json?PageSize=10",
+                f"{TWILIO_API_BASE}/Accounts/{account_sid}/Calls.json?PageSize=10",
                 auth=(account_sid, auth_token),
                 timeout=5.0,
             )
@@ -154,7 +156,7 @@ class LiveKitSDKGateway:
     def _client(self) -> api.LiveKitAPI:
         self._require_livekit()
         return api.LiveKitAPI(
-            url=self._settings.livekit_url,
+            url=self._settings.livekit_internal_url or self._settings.livekit_url,
             api_key=self._settings.livekit_api_key,
             api_secret=self._settings.livekit_api_secret,
         )
@@ -215,14 +217,10 @@ class LiveKitSDKGateway:
         lk = self._client()
         try:
             sip_username = str(
-                auth_credentials.get("sip_username")
-                or auth_credentials.get("username")
-                or ""
+                auth_credentials.get("sip_username") or auth_credentials.get("username") or ""
             )
             sip_password = str(
-                auth_credentials.get("sip_password")
-                or auth_credentials.get("password")
-                or ""
+                auth_credentials.get("sip_password") or auth_credentials.get("password") or ""
             )
 
             outbound_id = trunk.livekit_trunk_id
@@ -230,6 +228,11 @@ class LiveKitSDKGateway:
             dispatch_rule_id = trunk.config_json.get("livekit_dispatch_rule_id")
 
             if trunk.direction in {"outbound", "both"} and not outbound_id:
+                if not sip_username or not sip_password:
+                    raise ValidationDomainError(
+                        "SIP username and password are required to create an outbound "
+                        "trunk; use an existing LiveKit trunk for IP authentication"
+                    )
                 out_info = await lk.sip.create_sip_outbound_trunk(
                     proto_sip.CreateSIPOutboundTrunkRequest(
                         trunk=proto_sip.SIPOutboundTrunkInfo(
@@ -340,9 +343,17 @@ class LiveKitSDKGateway:
             or not self._settings.s3_access_key
             or not self._settings.s3_secret_key
         ):
-            return None
+            raise ValidationDomainError("Configure LiveKit and recording storage credentials")
         lk = self._client()
         try:
+            existing = await lk.egress.list_egress(
+                proto_egress.ListEgressRequest(room_name=room_name)
+            )
+            for item in existing.items:
+                if any(
+                    output.filepath == storage_key for output in item.room_composite.file_outputs
+                ):
+                    return item.egress_id
             egress_info = await lk.egress.start_room_composite_egress(
                 proto_egress.RoomCompositeEgressRequest(
                     room_name=room_name,
@@ -385,12 +396,8 @@ def verify_twilio_signature(
     """Validate X-Twilio-Signature HMAC-SHA1 according to Twilio webhook spec."""
     if not signature_header or not auth_token:
         return False
-    payload = request_url + "".join(
-        f"{k}{form_params[k]}" for k in sorted(form_params.keys())
-    )
-    digest = hmac.new(
-        auth_token.encode("utf-8"), payload.encode("utf-8"), hashlib.sha1
-    ).digest()
+    payload = request_url + "".join(f"{k}{form_params[k]}" for k in sorted(form_params.keys()))
+    digest = hmac.new(auth_token.encode("utf-8"), payload.encode("utf-8"), hashlib.sha1).digest()
     expected = base64.b64encode(digest).decode("ascii")
     return hmac.compare_digest(expected, signature_header.strip())
 
@@ -401,7 +408,7 @@ async def publish_live_call_event(
     """Best-effort publish to Redis channel consumed by WS Live Call monitor."""
     client: aioredis.Redis | None = None
     try:
-        client = aioredis.from_url(redis_url, decode_responses=True)
+        client = aioredis.from_url(redis_url, decode_responses=True, protocol=2)
         await client.publish(f"calls:{call_session_id}:events", json.dumps(payload))
     except Exception as exc:
         logger.debug("telephony.redis_publish_skipped", error=str(exc))
@@ -442,16 +449,83 @@ class TelephonyService:
         self._compliance = ComplianceService(session)
         self._cipher = SecretCipher(settings.encryption_key)
 
+    async def resolve_inbound_session(
+        self,
+        *,
+        room_name: str,
+        sip_trunk_id: str | None = None,
+        called_number: str | None = None,
+        caller_phone: str | None = None,
+        sip_call_id: str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> CallSession | None:
+        from sqlalchemy.dialects.postgresql import insert
+
+        existing = await self._call_repo.get_call_by_room_for_webhook(room_name)
+        if existing:
+            return (
+                existing
+                if existing.termination_reason not in {"data_erased", "data_expired"}
+                else None
+            )
+        meta = metadata or {}
+        trunk = await self._provider_repo.find_trunk_for_inbound_webhook(
+            livekit_trunk_id=sip_trunk_id,
+            called_number=called_number,
+            trunk_id=uuid.UUID(meta["telephony_trunk_id"])
+            if meta.get("telephony_trunk_id")
+            else None,
+        )
+        if not trunk or not trunk.config_json.get("inbound_agent_id"):
+            return None
+        agent = await self._agent_repo.get_agent(
+            trunk.organization_id,
+            uuid.UUID(trunk.config_json["inbound_agent_id"]),
+            with_active_version=True,
+        )
+        if not agent or agent.status != "active" or not agent.active_version:
+            return None
+        from app.repositories.lead_repo import LeadRepository
+
+        lead = (
+            await LeadRepository(self._session).get_lead_by_phone(
+                trunk.organization_id, caller_phone
+            )
+            if caller_phone
+            else None
+        )
+        await self._session.execute(
+            insert(CallSession)
+            .values(
+                id=uuid.uuid4(),
+                organization_id=trunk.organization_id,
+                agent_id=agent.id,
+                agent_version_id=agent.active_version.id,
+                lead_id=lead.id if lead else None,
+                telephony_trunk_id=trunk.id,
+                direction="inbound",
+                livekit_room_name=room_name,
+                sip_call_id=sip_call_id,
+                from_number=caller_phone,
+                to_number=called_number or trunk.caller_id,
+                status="ringing",
+                language_detected=meta.get("language_override")
+                or (lead.preferred_language if lead else None),
+                current_stage="INTRODUCTION",
+            )
+            .on_conflict_do_nothing(index_elements=[CallSession.livekit_room_name])
+        )
+        await self._session.commit()
+        return await self._call_repo.get_call_by_room_for_webhook(room_name)
+
     async def _enforce_trunk_cps(self, trunk: TelephonyTrunk) -> None:
         """Enforce calls-per-second rate limit per trunk using Redis fixed 1s window."""
         client: aioredis.Redis | None = None
         try:
-            client = aioredis.from_url(self._settings.redis_url, decode_responses=True)
+            client = aioredis.from_url(self._settings.redis_url, decode_responses=True, protocol=2)
             sec_bucket = int(datetime.now(UTC).timestamp())
             key = f"trunk:cps:{trunk.id}:{sec_bucket}"
-            count = await client.incr(key)
-            if count == 1:
-                await client.expire(key, 3)
+            count, _ = await client.pipeline(transaction=True).incr(key).expire(key, 3).execute()
             if count > trunk.cps_limit:
                 raise ValidationDomainError(
                     f"Trunk CPS limit exceeded ({trunk.cps_limit} calls/sec)",
@@ -460,7 +534,9 @@ class TelephonyService:
         except ValidationDomainError:
             raise
         except Exception as exc:
-            logger.debug("telephony.cps_redis_unavailable", error=str(exc))
+            raise ValidationDomainError(
+                "CPS rate limit enforcement is unavailable; dialing deferred"
+            ) from exc
         finally:
             if client is not None:
                 await client.aclose()
@@ -479,6 +555,14 @@ class TelephonyService:
         creds = self._cipher.decrypt_dict(trunk.encrypted_auth_json)
         raw_agent_id = trunk.config_json.get("inbound_agent_id")
         inbound_agent_id = uuid.UUID(str(raw_agent_id)) if raw_agent_id else None
+        if trunk.direction in {"inbound", "both"}:
+            if inbound_agent_id is None:
+                raise ValidationDomainError("Select inbound_agent_id in this trunk's configuration")
+            inbound_agent = await self._agent_repo.get_agent(
+                organization_id, inbound_agent_id, with_active_version=True
+            )
+            if not inbound_agent or not inbound_agent.active_version:
+                raise ValidationDomainError("The configured inbound agent is unavailable")
 
         synced_ids = await self._gateway.sync_sip_trunk(
             trunk=trunk,
@@ -526,6 +610,43 @@ class TelephonyService:
         call_job_id: uuid.UUID | None = None,
         campaign_instructions: str | None = None,
     ) -> OutboundCallOut:
+        if payload.telephony_trunk_id is None:
+            raise ValidationDomainError("Select an explicit outbound SIP trunk")
+        from sqlalchemy import select
+
+        from app.db.models.call import CallJob
+        from app.db.models.crm import Campaign, CampaignLead
+
+        await self._session.execute(
+            select(TelephonyTrunk.id)
+            .where(
+                TelephonyTrunk.id == payload.telephony_trunk_id,
+                TelephonyTrunk.organization_id == organization_id,
+            )
+            .with_for_update()
+        )
+        if campaign_id:
+            campaign = await self._session.scalar(
+                select(Campaign)
+                .where(
+                    Campaign.id == campaign_id,
+                    Campaign.organization_id == organization_id,
+                )
+                .with_for_update()
+            )
+            from app.repositories.campaign_repo import CampaignRepository
+
+            active = await CampaignRepository(self._session).count_active_calls_for_campaign(
+                organization_id, campaign_id
+            )
+            if (
+                not campaign
+                or campaign.status != "running"
+                or active >= campaign.concurrent_call_limit
+            ):
+                raise ValidationDomainError(
+                    "Campaign concurrency limit reached or campaign stopped"
+                )
         agent = await self._agent_repo.get_agent(
             organization_id, payload.agent_id, with_active_version=True
         )
@@ -607,93 +728,73 @@ class TelephonyService:
         )
         self._call_repo.add_call_session(call_session)
         await self._session.flush()
+        if call_job_id:
+            job = await self._session.get(CallJob, call_job_id)
+            claimed_lead = await self._session.get(CampaignLead, job.campaign_lead_id)
+            claimed_lead.last_call_id = call_id
+        recording = None
+        if payload.record_call and self._settings.sip_recording_enabled:
+            org = await self._identity_repo.get_organization_by_id(organization_id)
+            recording = CallRecording(
+                call_session_id=call_id,
+                organization_id=organization_id,
+                storage_bucket=self._settings.s3_bucket_recordings,
+                storage_key=f"recordings/{organization_id}/{call_id}.ogg",
+                format="ogg",
+                retention_until=datetime.now(UTC) + timedelta(days=org.data_retention_days),
+            )
+            self._call_repo.add_recording(recording)
+        await self._session.commit()
 
         try:
-            if trunk.carrier == "twilio":
-                cipher = SecretCipher(self._settings.encryption_key)
-                creds = cipher.decrypt_dict(trunk.encrypted_auth_json)
-                account_sid = str(creds.get("account_sid") or "")
-                auth_token = str(creds.get("auth_token") or "")
-
-                caller_number = trunk.caller_id
-                if not caller_number:
-                    caller_number = await detect_twilio_phone_number(account_sid, auth_token) or ""
-                    if caller_number:
-                        trunk.caller_id = caller_number
-                        await self._session.flush()
-
-                tunnel_url = (
-                    getattr(self._settings, "public_tunnel_url", "")
-                    or "https://earning-pregnant-attending-signed.trycloudflare.com"
+            sip_res = await self._gateway.create_outbound_room_and_sip_participant(
+                room_name=room_name,
+                agent_name=self._settings.livekit_agent_name,
+                dispatch_metadata=dispatch_metadata,
+                sip_trunk_id=trunk.livekit_trunk_id,
+                sip_call_to=compliance.phone_e164,
+                participant_identity=sip_identity,
+                participant_name=lead.full_name if lead else compliance.phone_e164,
+                caller_id=trunk.caller_id,
+            )
+            await self._session.execute(
+                update(CallSession)
+                .where(
+                    CallSession.id == call_id,
+                    CallSession.organization_id == organization_id,
                 )
-                twiml_url = f"{tunnel_url}/api/v1/webhooks/twiml/outbound?call_session_id={call_id}"
-
-                import httpx
-
-                async with httpx.AsyncClient() as client:
-                    resp = await client.post(
-                        f"https://api.twilio.com/2010-04-01/Accounts/{account_sid}/Calls.json",
-                        auth=(account_sid, auth_token),
-                        data={
-                            "To": compliance.phone_e164,
-                            "From": caller_number,
-                            "Url": twiml_url,
-                        },
-                        timeout=15.0,
-                    )
-                    if resp.status_code >= 400:
-                        raise RuntimeError(f"Twilio API error ({resp.status_code}): {resp.text}")
-                    call_data = resp.json()
-                    call_session.twilio_call_sid = call_data.get("sid")
-                    call_session.status = "ringing"
-            else:
-                sip_res = await self._gateway.create_outbound_room_and_sip_participant(
-                    room_name=room_name,
-                    agent_name=self._settings.livekit_agent_name,
-                    dispatch_metadata=dispatch_metadata,
-                    sip_trunk_id=trunk.livekit_trunk_id,
-                    sip_call_to=compliance.phone_e164,
-                    participant_identity=sip_identity,
-                    participant_name=lead.full_name if lead else compliance.phone_e164,
-                    caller_id=trunk.caller_id,
+                .values(
+                    sip_call_id=sip_res.get("sip_call_id"),
+                    status=case(
+                        (CallSession.status == "initiated", "ringing"),
+                        else_=CallSession.status,
+                    ),
                 )
-                call_session.sip_call_id = sip_res.get("sip_call_id")
-                call_session.status = "ringing"
+            )
+            await self._session.refresh(call_session)
         except Exception as exc:
-            call_session.status = "failed"
-            call_session.termination_reason = f"sip_dispatch_error: {str(exc)[:100]}"
-            call_session.ended_at = datetime.now(UTC)
+            call_session.termination_reason = "dispatch_outcome_unknown"
             await self._session.commit()
-            raise ValidationDomainError(f"Failed to dispatch SIP outbound call: {exc}") from exc
+            raise ValidationDomainError(
+                "The carrier outcome is unknown. Check this call before retrying.",
+                error_code="dispatch_outcome_unknown",
+                details={"call_session_id": str(call_id)},
+            ) from exc
 
         recording_egress_id: str | None = None
-        if payload.record_call and self._settings.sip_recording_enabled:
-            storage_key = f"recordings/{organization_id}/{call_id}.ogg"
+        if recording is not None:
             try:
-                recording_egress_id = await self._gateway.start_room_audio_egress(
+                recording.egress_id = await self._gateway.start_room_audio_egress(
                     room_name=room_name,
-                    storage_bucket=self._settings.s3_bucket_recordings,
-                    storage_key=storage_key,
+                    storage_bucket=recording.storage_bucket,
+                    storage_key=recording.storage_key,
                 )
+                recording_egress_id = recording.egress_id
             except Exception as exc:
                 logger.warning(
-                    "telephony.egress_start_failed", error=str(exc), call_id=str(call_id)
-                )
-
-            if recording_egress_id:
-                org = await self._identity_repo.get_organization_by_id(organization_id)
-                retention_days = org.data_retention_days if org else 180
-                self._call_repo.add_recording(
-                    CallRecording(
-                        call_session_id=call_id,
-                        organization_id=organization_id,
-                        egress_id=recording_egress_id,
-                        storage_bucket=self._settings.s3_bucket_recordings,
-                        storage_key=storage_key,
-                        format="ogg",
-                        is_encrypted=True,
-                        retention_until=datetime.now(UTC) + timedelta(days=retention_days),
-                    )
+                    "telephony.egress_start_pending",
+                    error_type=type(exc).__name__,
+                    call_id=str(call_id),
                 )
 
         self._identity_repo.add_audit_event(
@@ -942,3 +1043,36 @@ class TelephonyService:
             },
         )
         return call
+
+    async def delete_call_session(
+        self,
+        *,
+        organization_id: uuid.UUID,
+        actor_user_id: uuid.UUID,
+        call_id: uuid.UUID,
+    ) -> None:
+        """Delete a call session record after best-effort LiveKit room cleanup."""
+        call = await self._call_repo.get_call(organization_id, call_id)
+        if not call:
+            raise NotFoundError("Call session not found")
+
+        if self._settings.livekit_url and self._settings.livekit_api_key:
+            try:
+                await self._gateway.delete_room(call.livekit_room_name)
+            except Exception as exc:
+                logger.warning(
+                    "telephony.delete_room_skipped",
+                    room_name=call.livekit_room_name,
+                    error=str(exc),
+                )
+
+        await self._call_repo.delete_call_session(organization_id, call_id)
+        self._identity_repo.add_audit_event(
+            organization_id=organization_id,
+            actor_user_id=actor_user_id,
+            action="call.delete",
+            resource_type="call_session",
+            resource_id=str(call_id),
+            metadata={"room_name": call.livekit_room_name},
+        )
+        await self._session.commit()

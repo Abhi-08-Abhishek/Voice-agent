@@ -8,6 +8,8 @@ import structlog
 
 def configure_logging(*, debug: bool = False) -> None:
     """Configure structured logging for backend services."""
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     log_level = logging.DEBUG if debug else logging.INFO
 
     logging.basicConfig(
@@ -17,9 +19,7 @@ def configure_logging(*, debug: bool = False) -> None:
     )
 
     renderer: structlog.types.Processor = (
-        structlog.dev.ConsoleRenderer()
-        if debug
-        else structlog.processors.JSONRenderer()
+        structlog.dev.ConsoleRenderer() if debug else structlog.processors.JSONRenderer()
     )
 
     structlog.configure(

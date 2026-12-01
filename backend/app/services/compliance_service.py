@@ -1,14 +1,14 @@
 from __future__ import annotations
 
-import re
 import uuid
-from datetime import UTC, datetime, time, timedelta, timezone
+from datetime import UTC, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agent_core.guardrails import redact_pii
 from app.core.config import Settings
 from app.core.exceptions import NotFoundError, ValidationDomainError
 from app.db.models.call import CallRecording, TranscriptSegment
@@ -20,46 +20,15 @@ from app.repositories.identity_repo import IdentityRepository
 from app.repositories.lead_repo import LeadRepository
 from app.repositories.provider_repo import ProviderRepository
 from app.schemas.lead import ComplianceCheckOut, RetentionSweepResultOut
-from app.services.storage_service import delete_s3_object
 
 
 class PIIRedactionService:
     """Detects and redacts sensitive PII and PCI data from conversational audio transcripts."""
 
-    CARD_REGEX = re.compile(r"\b(?:\d[ -]*?){13,19}\b")
-    SSN_REGEX = re.compile(r"\b\d{3}[-\s]\d{2}[-\s]\d{4}\b")
-    AADHAAR_REGEX = re.compile(r"\b\d{4}[-\s]\d{4}[-\s]\d{4}\b")
-    EMAIL_REGEX = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b")
-    SECRET_REGEX = re.compile(
-        r"(?:password|pin|secret|cvv|cvc)[:=\s]+([A-Za-z0-9!@#$%^&*]{3,})", re.IGNORECASE
-    )
-
     @classmethod
     def redact(cls, text: str) -> str:
         """Sanitize text by replacing sensitive identifiers with standard redaction tokens."""
-        if not text:
-            return ""
-
-        def _mask_card(match: re.Match[str]) -> str:
-            digits_only = re.sub(r"\D", "", match.group(0))
-            if 13 <= len(digits_only) <= 19:
-                return f"[CARD_REDACTED_...{digits_only[-4:]}]"
-            return match.group(0)
-
-        cleaned = cls.CARD_REGEX.sub(_mask_card, text)
-        cleaned = cls.SSN_REGEX.sub("[SSN_REDACTED]", cleaned)
-        cleaned = cls.AADHAAR_REGEX.sub("[AADHAAR_REDACTED]", cleaned)
-        cleaned = cls.SECRET_REGEX.sub(r"secret:[REDACTED]", cleaned)
-        cleaned = cls.EMAIL_REGEX.sub("[EMAIL_REDACTED]", cleaned)
-        return cleaned
-
-
-def _parse_hhmm(value: str, fallback: time) -> time:
-    try:
-        parts = value.strip().split(":")
-        return time(hour=int(parts[0]), minute=int(parts[1]) if len(parts) > 1 else 0)
-    except (ValueError, IndexError):
-        return fallback
+        return redact_pii(text, redact_email_and_secrets=True)
 
 
 def evaluate_calling_window(
@@ -68,29 +37,24 @@ def evaluate_calling_window(
     calling_hours_json: dict[str, Any] | None = None,
     now_utc: datetime | None = None,
 ) -> tuple[bool, str]:
-    """Evaluate local calling hours (TRAI default 09:00-21:00) in lead/org timezone."""
+    """Evaluate the explicitly configured local calling window."""
+    from app.schemas.common import CallingHoursConfig
+
     try:
-        tz: Any = ZoneInfo(timezone_name)
-    except ZoneInfoNotFoundError:
-        try:
-            tz = ZoneInfo("Asia/Kolkata")
-        except ZoneInfoNotFoundError:
-            tz = timezone(timedelta(hours=5, minutes=30))
-        timezone_name = "Asia/Kolkata"
-
+        tz = ZoneInfo(timezone_name)
+        cfg = CallingHoursConfig.model_validate(calling_hours_json or {})
+    except (ZoneInfoNotFoundError, ValueError):
+        return False, "Configure a valid timezone and calling window before dialing"
     now_local = (now_utc or datetime.now(UTC)).astimezone(tz)
-    cfg = calling_hours_json or {}
-    start_t = _parse_hhmm(str(cfg.get("start", "09:00")), time(9, 0))
-    end_t = _parse_hhmm(str(cfg.get("end", "21:00")), time(21, 0))
-    allowed_days = cfg.get("allowed_weekdays")
-    if isinstance(allowed_days, list) and allowed_days and now_local.weekday() not in allowed_days:
-        return (
-            False,
-            f"Weekday {now_local.strftime('%A')} outside permitted schedule ({timezone_name})",
-        )
-
+    start_t, end_t = time.fromisoformat(cfg.start), time.fromisoformat(cfg.end)
+    if cfg.allowed_weekdays is not None and now_local.weekday() not in cfg.allowed_weekdays:
+        return False, f"{now_local.strftime('%A')} is outside the configured calling days"
     local_t = now_local.time().replace(tzinfo=None)
-    if start_t <= local_t <= end_t:
+    if (
+        (start_t <= local_t <= end_t)
+        if start_t <= end_t
+        else (local_t >= start_t or local_t <= end_t)
+    ):
         return (
             True,
             f"{local_t.strftime('%H:%M')} {timezone_name} within "
@@ -158,10 +122,11 @@ class ComplianceService:
             reasons.append("No active granted voice consent record on file")
 
         # 3. Calling hours check
-        tz_name = (lead.timezone if lead else None) or org.default_timezone or "Asia/Kolkata"
+        tz_name = (lead.timezone if lead else None) or org.default_timezone
         within_hours, window_detail = evaluate_calling_window(
             timezone_name=tz_name,
-            calling_hours_json=calling_hours_json,
+            calling_hours_json=calling_hours_json
+            or org.compliance_settings_json.get("calling_hours"),
             now_utc=now_utc,
         )
         if call_type == "internal_test" and bypass_calling_hours:
@@ -275,10 +240,11 @@ class ComplianceService:
 
         expired_recordings_deleted = 0
         redacted_transcripts = 0
-        s3_targets: list[tuple[str, str]] = []
 
         for org in orgs:
-            retention_days = max(1, int(org.data_retention_days or 90))
+            retention_days = int(org.data_retention_days)
+            if retention_days < 1:
+                raise ValidationDomainError("Organization retention days must be positive")
             cutoff = now - timedelta(days=retention_days)
 
             rec_stmt = select(CallRecording).where(
@@ -292,7 +258,6 @@ class ComplianceService:
             expired_recs = list((await self._session.execute(rec_stmt)).scalars().all())
             for rec in expired_recs:
                 rec.deleted_at = now
-                s3_targets.append((rec.storage_bucket, rec.storage_key))
             expired_recordings_deleted += len(expired_recs)
 
             tr_res = await self._session.execute(
@@ -307,10 +272,74 @@ class ComplianceService:
             )
             redacted_transcripts += int(tr_res.rowcount or 0)
 
+            from app.db.models.call import (
+                CallOutcome,
+                CallQualification,
+                CallSession,
+                ToolExecution,
+            )
+            from app.db.models.memory import (
+                LeadMemoryDeal,
+                LeadMemoryEpisodic,
+                LeadMemoryProfile,
+                LeadMemorySemantic,
+            )
+
+            expired_calls = select(CallSession.id).where(
+                CallSession.organization_id == org.id,
+                CallSession.started_at < cutoff,
+                CallSession.status.not_in(["initiated", "ringing", "in_progress"]),
+            )
+            await self._session.execute(
+                update(CallSession)
+                .where(
+                    CallSession.id.in_(expired_calls),
+                    or_(
+                        CallSession.termination_reason.is_(None),
+                        CallSession.termination_reason != "data_erased",
+                    ),
+                )
+                .values(termination_reason="data_expired", from_number=None, to_number=None)
+            )
+            for model, values in (
+                (
+                    CallOutcome,
+                    {
+                        "summary": None,
+                        "objections_json": [],
+                        "next_step": None,
+                        "qa_rubric_json": None,
+                        "follow_up_date": None,
+                        "sentiment": None,
+                    },
+                ),
+                (CallQualification, {"answers_json": {}}),
+                (ToolExecution, {"arguments_json": {}, "result_json": {}, "status": "redacted"}),
+            ):
+                await self._session.execute(
+                    update(model)
+                    .where(
+                        model.organization_id == org.id, model.call_session_id.in_(expired_calls)
+                    )
+                    .values(**values)
+                )
+            for model in (
+                LeadMemoryProfile,
+                LeadMemorySemantic,
+                LeadMemoryEpisodic,
+                LeadMemoryDeal,
+            ):
+                await self._session.execute(
+                    delete(model).where(model.organization_id == org.id, model.updated_at < cutoff)
+                )
+
         await self._session.commit()
 
-        for bucket, key in s3_targets:
-            await delete_s3_object(bucket=bucket, storage_key=key, settings=settings)
+        from app.services.storage_service import purge_deleted_recordings
+
+        expired_recordings_deleted = await purge_deleted_recordings(
+            self._session, settings, organization_id
+        )
 
         return RetentionSweepResultOut(
             organizations_checked=len(orgs),

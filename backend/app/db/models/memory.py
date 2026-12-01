@@ -2,16 +2,21 @@ from __future__ import annotations
 
 import uuid
 from datetime import date
-from typing import Any
 
-from sqlalchemy import Boolean, Date, Float, ForeignKey, Index, Integer, String, Text, Uuid
+from sqlalchemy import Boolean, Date, Float, ForeignKey, Index, Integer, String, Text, Uuid, text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.db.base import Base, JSONType, TimestampMixin, UUIDPrimaryKeyMixin
+from app.db.base import (
+    Base,
+    EmbeddingVectorType,
+    JSONType,
+    TimestampMixin,
+    UUIDPrimaryKeyMixin,
+)
 
 
 class LeadMemoryProfile(Base, UUIDPrimaryKeyMixin, TimestampMixin):
-    """Tier 1: Caller & lead profile, stable preferences, communication constraints, and bio facts."""
+    """Tier 1: Stable caller preferences, constraints, and identity facts."""
 
     __tablename__ = "lead_memory_profiles"
     __table_args__ = (
@@ -42,12 +47,19 @@ class LeadMemoryProfile(Base, UUIDPrimaryKeyMixin, TimestampMixin):
 
 
 class LeadMemorySemantic(Base, UUIDPrimaryKeyMixin, TimestampMixin):
-    """Tier 2: Long-term factual and semantic knowledge extracted from conversations with vector embeddings."""
+    """Tier 2: Long-term conversation facts with vector embeddings."""
 
     __tablename__ = "lead_memory_semantics"
     __table_args__ = (
         Index("ix_mem_semantic_org_lead", "organization_id", "lead_id"),
         Index("ix_mem_semantic_org_phone", "organization_id", "phone_e164"),
+        Index(
+            "ix_mem_semantic_embedding_hnsw",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+            postgresql_where=text("embedding IS NOT NULL AND is_active = true"),
+        ).ddl_if(dialect="postgresql"),
     )
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
@@ -64,7 +76,7 @@ class LeadMemorySemantic(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     )
     phone_e164: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
     content: Mapped[str] = mapped_column(Text, nullable=False)
-    embedding_json: Mapped[list[float] | None] = mapped_column(JSONType, nullable=True)
+    embedding: Mapped[list[float] | None] = mapped_column(EmbeddingVectorType, nullable=True)
     category: Mapped[str] = mapped_column(
         String(50), default="fact", nullable=False
     )  # fact, objection, requirement, decision
@@ -117,12 +129,10 @@ class LeadMemoryEpisodic(Base, UUIDPrimaryKeyMixin, TimestampMixin):
 
 
 class LeadMemoryDeal(Base, UUIDPrimaryKeyMixin, TimestampMixin):
-    """Tier 4: Commercial deal posture, qualification progress, decision blockers, and pipeline status."""
+    """Tier 4: Deal posture, qualification progress, blockers, and pipeline status."""
 
     __tablename__ = "lead_memory_deals"
-    __table_args__ = (
-        Index("ix_mem_deal_org_lead", "organization_id", "lead_id"),
-    )
+    __table_args__ = (Index("ix_mem_deal_org_lead", "organization_id", "lead_id"),)
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),

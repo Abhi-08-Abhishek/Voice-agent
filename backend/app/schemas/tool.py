@@ -24,6 +24,7 @@ class McpDiscoveryResponse(BaseModel):
 
 
 class AgentToolPermissionItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     provider_config_id: uuid.UUID | None = None
     tool_name: str = Field(min_length=1, max_length=120)
     approval_policy: ApprovalPolicy = "auto"
@@ -50,3 +51,20 @@ class AgentToolPermissionOut(BaseModel):
     is_enabled: bool
     created_at: datetime
     updated_at: datetime
+
+
+class ToolApprovalDecision(BaseModel):
+    approve: bool
+
+
+class ToolApprovalOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    call_session_id: uuid.UUID
+    tool_name: str
+    provider_type: str
+    arguments_json: dict[str, Any]
+    result_json: dict[str, Any]
+    status: str
+    executed_at: datetime

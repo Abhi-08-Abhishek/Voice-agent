@@ -7,6 +7,7 @@ import {
   FileSpreadsheet,
   FolderGit2,
   HardDrive,
+  Mail,
   RefreshCw,
 } from "lucide-react";
 import { apiFetch } from "@/lib/api";
@@ -25,6 +26,12 @@ interface ComposioStatus {
 }
 
 const SUPPORTED_APPS = [
+  {
+    key: "gmail",
+    name: "Gmail",
+    icon: Mail,
+    scope: "Send confirmation & follow-up emails",
+  },
   {
     key: "googlecalendar",
     name: "Google Calendar",

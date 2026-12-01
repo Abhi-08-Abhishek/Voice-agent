@@ -23,6 +23,9 @@ class Organization(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         String(64), default="Asia/Kolkata", nullable=False
     )
     data_retention_days: Mapped[int] = mapped_column(Integer, default=180, nullable=False)
+    compliance_settings_json: Mapped[dict[str, Any]] = mapped_column(
+        JSONType, default=dict, nullable=False
+    )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
     users: Mapped[list[User]] = relationship(back_populates="organization")
@@ -32,9 +35,7 @@ class User(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     """Authenticated tenant user with RBAC role."""
 
     __tablename__ = "users"
-    __table_args__ = (
-        Index("ix_users_org_email", "organization_id", "email", unique=True),
-    )
+    __table_args__ = (Index("ix_users_org_email", "organization_id", "email", unique=True),)
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
@@ -50,9 +51,7 @@ class User(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     )
     role: Mapped[str] = mapped_column(String(32), default="owner", nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    last_login_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     organization: Mapped[Organization] = relationship(back_populates="users")
 
@@ -61,9 +60,7 @@ class AuditEvent(Base, UUIDPrimaryKeyMixin):
     """Immutable audit log of security and configuration mutations."""
 
     __tablename__ = "audit_events"
-    __table_args__ = (
-        Index("ix_audit_org_created", "organization_id", "created_at"),
-    )
+    __table_args__ = (Index("ix_audit_org_created", "organization_id", "created_at"),)
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),

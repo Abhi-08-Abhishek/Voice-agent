@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query, status
@@ -8,11 +9,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_livekit_gateway, require_roles
 from app.core.config import Settings, get_settings
+from app.core.exceptions import NotFoundError
 from app.db.models.identity import User
 from app.db.session import get_db_session
 from app.repositories.call_repo import CallRepository
 from app.schemas.call import (
     CallAppointmentOut,
+    CallAppointmentUpdate,
     CallRecordingOut,
     CallSessionDetailOut,
     CallSessionOut,
@@ -66,6 +69,10 @@ async def initiate_outbound_call(
 @router.get("/appointments", response_model=PaginatedResponse[CallAppointmentOut])
 async def list_appointments(
     call_id: uuid.UUID | None = Query(default=None),
+    start_date: datetime | None = Query(default=None),
+    end_date: datetime | None = Query(default=None),
+    status_filter: str | None = Query(default=None, alias="status"),
+    deduplicate: bool = Query(default=True),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     current_user: User = Depends(get_current_user),
@@ -76,18 +83,61 @@ async def list_appointments(
     items, total, total_pages = await repo.list_appointments(
         current_user.organization_id,
         call_session_id=call_id,
+        start_date=start_date,
+        end_date=end_date,
+        status_filter=status_filter,
+        deduplicate=deduplicate,
         page=page,
         page_size=page_size,
     )
     return PaginatedResponse(
         items=[CallAppointmentOut.model_validate(item) for item in items],
-        pagination=PaginationMeta(
+        meta=PaginationMeta(
             page=page,
             page_size=page_size,
-            total_items=total,
+            total=total,
             total_pages=total_pages,
         ),
     )
+
+
+@router.patch("/appointments/{appointment_id}", response_model=CallAppointmentOut)
+async def update_appointment(
+    appointment_id: uuid.UUID,
+    payload: CallAppointmentUpdate,
+    current_user: User = Depends(require_roles("owner", "admin", "operator")),
+    session: AsyncSession = Depends(get_db_session),
+) -> CallAppointmentOut:
+    """Update status, schedule time, or notes for a booked appointment."""
+    repo = CallRepository(session)
+    appt = await repo.get_appointment(current_user.organization_id, appointment_id)
+    if appt is None:
+        raise NotFoundError("Appointment not found")
+    if payload.status is not None:
+        appt.status = payload.status
+    if payload.scheduled_start is not None:
+        appt.scheduled_start = payload.scheduled_start
+    if payload.scheduled_end is not None:
+        appt.scheduled_end = payload.scheduled_end
+    if payload.notes is not None:
+        appt.notes = payload.notes.strip() or None
+    await session.commit()
+    await session.refresh(appt)
+    return CallAppointmentOut.model_validate(appt)
+
+
+@router.delete("/appointments/{appointment_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_appointment(
+    appointment_id: uuid.UUID,
+    current_user: User = Depends(require_roles("owner", "admin", "operator")),
+    session: AsyncSession = Depends(get_db_session),
+) -> None:
+    """Delete a duplicate or cancelled appointment entry."""
+    repo = CallRepository(session)
+    deleted = await repo.delete_appointment(current_user.organization_id, appointment_id)
+    if not deleted:
+        raise NotFoundError("Appointment not found")
+    await session.commit()
 
 
 @router.get("", response_model=PaginatedResponse[CallSessionOut])
@@ -112,9 +162,7 @@ async def list_calls(
     )
     return PaginatedResponse(
         items=[CallSessionOut.model_validate(item) for item in items],
-        meta=PaginationMeta(
-            page=page, page_size=page_size, total=total, total_pages=total_pages
-        ),
+        meta=PaginationMeta(page=page, page_size=page_size, total=total, total_pages=total_pages),
     )
 
 
@@ -191,6 +239,23 @@ async def terminate_call(
     return CallSessionOut.model_validate(call)
 
 
+@router.delete("/{call_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_call(
+    call_id: uuid.UUID,
+    current_user: User = Depends(require_roles("owner", "admin", "operator")),
+    session: AsyncSession = Depends(get_db_session),
+    settings: Settings = Depends(get_settings),
+    gateway: LiveKitGateway = Depends(get_livekit_gateway),
+) -> None:
+    """Delete a call session and close any lingering LiveKit room."""
+    service = TelephonyService(session, settings, gateway=gateway)
+    await service.delete_call_session(
+        organization_id=current_user.organization_id,
+        actor_user_id=current_user.id,
+        call_id=call_id,
+    )
+
+
 @router.post("/{call_id}/whisper", response_model=SupervisorActionOut)
 async def whisper_to_agent(
     call_id: uuid.UUID,
@@ -221,7 +286,7 @@ async def takeover_call(
     session: AsyncSession = Depends(get_db_session),
     settings: Settings = Depends(get_settings),
 ) -> SupervisorActionOut:
-    """Take over an active call immediately: mutes the AI agent and hands the audio channel to the human supervisor."""
+    """Mute the AI agent and hand the active call to the human supervisor."""
     service = CallService(session, settings=settings)
     supervisor_name = getattr(current_user, "full_name", None) or "Human Supervisor"
     ok = await service.takeover_call(
@@ -233,7 +298,9 @@ async def takeover_call(
         success=ok,
         action="takeover",
         call_id=call_id,
-        message="Supervisor takeover signal transmitted; AI agent is stepping down" if ok else "Failed to transmit takeover signal",
+        message="Supervisor takeover signal transmitted; AI agent is stepping down"
+        if ok
+        else "Failed to transmit takeover signal",
     )
 
 
@@ -242,9 +309,10 @@ async def evaluate_call_qa(
     call_id: uuid.UUID,
     current_user: User = Depends(require_roles("owner", "admin", "operator")),
     session: AsyncSession = Depends(get_db_session),
+    settings: Settings = Depends(get_settings),
 ) -> dict[str, Any]:
     """Execute automated LLM-as-a-Judge QA evaluation on a completed call session."""
-    service = CallQAService(session)
+    service = CallQAService(session, settings)
     return await service.evaluate_call_session(
         current_user.organization_id,
         call_id=call_id,

@@ -103,6 +103,7 @@ class AnalyticsRepository:
                 ),
                 0.0,
             ),
+            func.count(CallUsageMetric.id).filter(CallUsageMetric.measured_cost_usd.is_(None)),
         ).where(CallUsageMetric.organization_id == organization_id)
         u_row = (await self._session.execute(usage_stmt)).one()
 
@@ -172,6 +173,7 @@ class AnalyticsRepository:
             "avg_p95_turn_latency_ms": round(float(u_row[7]), 1) if u_row[7] is not None else None,
             "actual_measured_cost_usd": actual_cost,
             "estimated_cost_usd": estimated_cost,
+            "calls_without_cost": int(u_row[10]),
             "combined_cost_usd": round(actual_cost + estimated_cost, 6),
             "active_campaigns": active_campaigns,
             "total_campaigns": total_campaigns,
@@ -182,12 +184,16 @@ class AnalyticsRepository:
 
     async def get_campaign_analytics(self, organization_id: uuid.UUID) -> list[dict[str, Any]]:
         campaigns = (
-            await self._session.execute(
-                select(Campaign)
-                .where(Campaign.organization_id == organization_id)
-                .order_by(Campaign.created_at.desc())
+            (
+                await self._session.execute(
+                    select(Campaign)
+                    .where(Campaign.organization_id == organization_id)
+                    .order_by(Campaign.created_at.desc())
+                )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
 
         results: list[dict[str, Any]] = []
         for camp in campaigns:
@@ -208,9 +214,7 @@ class AnalyticsRepository:
                     select(
                         func.count(CallSession.id),
                         func.coalesce(func.avg(CallSession.duration_seconds), 0.0),
-                        func.coalesce(
-                            func.sum(cast(CallQualification.is_qualified, Integer)), 0
-                        ),
+                        func.coalesce(func.sum(cast(CallQualification.is_qualified, Integer)), 0),
                         func.coalesce(
                             func.sum(
                                 case(
@@ -282,9 +286,7 @@ class AnalyticsRepository:
                         func.sum(case((CallSession.status == "completed", 1), else_=0)), 0
                     ),
                     func.coalesce(
-                        func.sum(
-                            case((CallQualification.is_qualified.is_(True), 1), else_=0)
-                        ),
+                        func.sum(case((CallQualification.is_qualified.is_(True), 1), else_=0)),
                         0,
                     ),
                     func.coalesce(func.avg(CallSession.duration_seconds), 0.0),
@@ -318,9 +320,7 @@ class AnalyticsRepository:
                 .select_from(Agent)
                 .outerjoin(AgentVersion, AgentVersion.id == Agent.active_version_id)
                 .outerjoin(CallSession, CallSession.agent_id == Agent.id)
-                .outerjoin(
-                    CallQualification, CallQualification.call_session_id == CallSession.id
-                )
+                .outerjoin(CallQualification, CallQualification.call_session_id == CallSession.id)
                 .outerjoin(CallUsageMetric, CallUsageMetric.call_session_id == CallSession.id)
                 .where(
                     Agent.organization_id == organization_id,
@@ -347,12 +347,8 @@ class AnalyticsRepository:
                     if total_calls
                     else 0.0,
                     "avg_duration_seconds": round(float(r[6] or 0.0), 2),
-                    "avg_p50_turn_latency_ms": round(float(r[7]), 1)
-                    if r[7] is not None
-                    else None,
-                    "avg_p95_turn_latency_ms": round(float(r[8]), 1)
-                    if r[8] is not None
-                    else None,
+                    "avg_p50_turn_latency_ms": round(float(r[7]), 1) if r[7] is not None else None,
+                    "avg_p95_turn_latency_ms": round(float(r[8]), 1) if r[8] is not None else None,
                     "actual_measured_cost_usd": round(float(r[9] or 0.0), 6),
                     "estimated_cost_usd": round(float(r[10] or 0.0), 6),
                 }
@@ -361,10 +357,16 @@ class AnalyticsRepository:
 
     async def get_provider_analytics(self, organization_id: uuid.UUID) -> list[dict[str, Any]]:
         usage_rows = (
-            await self._session.execute(
-                select(CallUsageMetric).where(CallUsageMetric.organization_id == organization_id)
+            (
+                await self._session.execute(
+                    select(CallUsageMetric).where(
+                        CallUsageMetric.organization_id == organization_id
+                    )
+                )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
 
         buckets: dict[tuple[str, str, str | None], dict[str, Any]] = {}
 
@@ -410,3 +412,160 @@ class AnalyticsRepository:
                 _acc("sip", "twilio_sip", None, m)
 
         return sorted(buckets.values(), key=lambda x: (x["provider_role"], -x["call_count"]))
+
+    async def get_qa_scorecards(self, organization_id: uuid.UUID) -> dict[str, Any]:
+        """Aggregate real LLM-as-a-Judge QA scorecards grouped overall, by version, and per call."""
+        rows = (
+            await self._session.execute(
+                select(
+                    CallOutcome,
+                    CallSession.agent_id,
+                    CallSession.agent_version_id,
+                    CallSession.direction,
+                    Agent.name,
+                    AgentVersion.version_number,
+                )
+                .join(CallSession, CallSession.id == CallOutcome.call_session_id)
+                .join(Agent, Agent.id == CallSession.agent_id)
+                .join(AgentVersion, AgentVersion.id == CallSession.agent_version_id)
+                .where(
+                    CallOutcome.organization_id == organization_id,
+                    CallOutcome.qa_evaluated_at.is_not(None),
+                    CallOutcome.qa_score.is_not(None),
+                )
+                .order_by(CallOutcome.qa_evaluated_at.desc())
+                .limit(200)
+            )
+        ).all()
+
+        if not rows:
+            return {
+                "evaluated_calls": 0,
+                "avg_overall_score": None,
+                "avg_compliance_score": None,
+                "avg_grounding_score": None,
+                "avg_objection_score": None,
+                "avg_closing_score": None,
+                "compliance_pass_rate": None,
+                "versions": [],
+                "calls": [],
+            }
+
+        def _avg(vals: list[int]) -> float | None:
+            return round(sum(vals) / len(vals), 1) if vals else None
+
+        all_overall: list[int] = []
+        all_comp: list[int] = []
+        all_ground: list[int] = []
+        all_obj: list[int] = []
+        all_close: list[int] = []
+        ver_buckets: dict[uuid.UUID, dict[str, Any]] = {}
+        call_items: list[dict[str, Any]] = []
+
+        for outcome, agent_id, version_id, direction, agent_name, ver_num in rows:
+            rubric = outcome.qa_rubric_json if isinstance(outcome.qa_rubric_json, dict) else {}
+            overall = int(outcome.qa_score or 0)
+            comp = rubric.get("compliance_score")
+            ground = rubric.get("grounding_score")
+            obj = rubric.get("objection_score")
+            close = rubric.get("closing_score")
+
+            all_overall.append(overall)
+            if isinstance(comp, (int, float)):
+                all_comp.append(int(comp))
+            if isinstance(ground, (int, float)):
+                all_ground.append(int(ground))
+            if isinstance(obj, (int, float)):
+                all_obj.append(int(obj))
+            if isinstance(close, (int, float)):
+                all_close.append(int(close))
+
+            vb = ver_buckets.setdefault(
+                version_id,
+                {
+                    "agent_id": agent_id,
+                    "agent_name": agent_name,
+                    "agent_version_id": version_id,
+                    "version_number": int(ver_num),
+                    "overall": [],
+                    "comp": [],
+                    "ground": [],
+                    "obj": [],
+                    "close": [],
+                },
+            )
+            vb["overall"].append(overall)
+            if isinstance(comp, (int, float)):
+                vb["comp"].append(int(comp))
+            if isinstance(ground, (int, float)):
+                vb["ground"].append(int(ground))
+            if isinstance(obj, (int, float)):
+                vb["obj"].append(int(obj))
+            if isinstance(close, (int, float)):
+                vb["close"].append(int(close))
+
+            if len(call_items) < 25:
+                flagged = [str(x) for x in (rubric.get("flagged_issues") or []) if str(x).strip()]
+                call_items.append(
+                    {
+                        "call_session_id": outcome.call_session_id,
+                        "agent_id": agent_id,
+                        "agent_name": agent_name,
+                        "agent_version_id": version_id,
+                        "version_number": int(ver_num),
+                        "direction": direction,
+                        "overall_score": overall,
+                        "compliance_score": int(comp) if isinstance(comp, (int, float)) else None,
+                        "grounding_score": int(ground)
+                        if isinstance(ground, (int, float))
+                        else None,
+                        "objection_score": int(obj) if isinstance(obj, (int, float)) else None,
+                        "closing_score": int(close) if isinstance(close, (int, float)) else None,
+                        "sentiment": outcome.sentiment,
+                        "flagged_issues": flagged,
+                        "summary": outcome.summary,
+                        "evaluated_at": outcome.qa_evaluated_at.isoformat()
+                        if outcome.qa_evaluated_at
+                        else "",
+                    }
+                )
+
+        versions = [
+            {
+                "agent_id": v["agent_id"],
+                "agent_name": v["agent_name"],
+                "agent_version_id": v["agent_version_id"],
+                "version_number": v["version_number"],
+                "evaluated_calls": len(v["overall"]),
+                "avg_overall_score": _avg(v["overall"]),
+                "avg_compliance_score": _avg(v["comp"]),
+                "avg_grounding_score": _avg(v["ground"]),
+                "avg_objection_score": _avg(v["obj"]),
+                "avg_closing_score": _avg(v["close"]),
+                "compliance_pass_rate": (
+                    round((sum(1 for c in v["comp"] if c >= 80) / len(v["comp"])) * 100.0, 1)
+                    if v["comp"]
+                    else None
+                ),
+            }
+            for v in sorted(
+                ver_buckets.values(),
+                key=lambda item: (item["agent_name"], -item["version_number"]),
+            )
+        ]
+
+        return {
+            "evaluated_calls": len(all_overall),
+            "avg_overall_score": _avg(all_overall),
+            "avg_compliance_score": _avg(all_comp),
+            "avg_grounding_score": _avg(all_ground),
+            "avg_objection_score": _avg(all_obj),
+            "avg_closing_score": _avg(all_close),
+            "compliance_pass_rate": (
+                round((sum(1 for c in all_comp if c >= 80) / len(all_comp)) * 100.0, 1)
+                if all_comp
+                else None
+            ),
+            "versions": versions,
+            "calls": call_items,
+        }

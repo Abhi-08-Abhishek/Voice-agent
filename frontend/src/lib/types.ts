@@ -7,6 +7,7 @@ export interface Organization {
   plan_tier: string;
   dlt_entity_id: string | null;
   default_timezone: string;
+  compliance_settings_json: { calling_hours?: { start: string; end: string; allowed_weekdays?: number[] } };
   data_retention_days: number;
   is_active: boolean;
   created_at: string;
@@ -41,7 +42,15 @@ export interface PaginatedResponse<T> {
   meta: PaginationMeta;
 }
 
-export type ProviderCategory = "stt" | "tts" | "llm" | "realtime" | "mcp" | "crm" | "composio";
+export type ProviderCategory = "stt" | "tts" | "llm" | "realtime" | "mcp" | "crm" | "composio" | "graph";
+
+export interface ProviderTestResult {
+  provider_id: string;
+  ok: boolean;
+  latency_ms: number | null;
+  verification: "verified" | "failed" | "unverified";
+  message: string;
+}
 
 export interface ProviderConfig {
   id: string;
@@ -88,6 +97,31 @@ export interface QualificationField {
   options?: string[];
 }
 
+export interface GuardrailSettings {
+  enabled: boolean;
+  block_prompt_injection: boolean;
+  sanitize_retrieved_context: boolean;
+  output_leak_guard: boolean;
+  ai_moderation: boolean;
+  blocked_topics: string[];
+  safe_refusal_message: string;
+}
+
+export interface AgentDefaults {
+  stt_provider_key: string;
+  stt_model: string;
+  tts_provider_key: string;
+  tts_model: string;
+  llm_provider_key: string;
+  llm_model: string;
+  call_timeout_seconds: number;
+  max_duration_seconds: number;
+  timezone: string;
+  workflow_stage_options: string[];
+  workflow_stages_json: WorkflowStage[];
+  guardrails: GuardrailSettings;
+}
+
 export interface AgentVersionConfig {
   engine_mode: "cascaded" | "realtime_multimodal";
   system_instructions: string;
@@ -112,7 +146,10 @@ export interface AgentVersionConfig {
   handoff_rules_json: Record<string, unknown>;
   call_timeout_seconds: number;
   max_duration_seconds: number;
-  fallback_behavior_json: Record<string, unknown>;
+  fallback_behavior_json: {
+    guardrails?: Partial<GuardrailSettings>;
+    [key: string]: unknown;
+  };
 }
 
 export interface AgentVersion extends AgentVersionConfig {
@@ -124,6 +161,25 @@ export interface AgentVersion extends AgentVersionConfig {
   created_at: string;
 }
 
+export type WidgetMode = "both" | "chat" | "voice";
+
+export interface AgentWidgetConfig {
+  mode: WidgetMode;
+  title?: string | null;
+  subtitle?: string | null;
+  accent_color: string;
+  position: "bottom-right" | "bottom-left";
+  allowed_domains: string[];
+  collect_visitor_info: boolean;
+}
+
+export interface AgentWidgetSettings {
+  agent_id: string;
+  widget_enabled: boolean;
+  widget_key: string | null;
+  config: AgentWidgetConfig;
+}
+
 export interface Agent {
   id: string;
   organization_id: string;
@@ -132,9 +188,48 @@ export interface Agent {
   description: string | null;
   status: "draft" | "active" | "paused" | "archived";
   active_version_id: string | null;
+  widget_enabled?: boolean;
+  widget_key?: string | null;
+  widget_config_json?: Record<string, unknown>;
   created_at: string;
   updated_at: string;
   active_version?: AgentVersion | null;
+}
+
+export interface ChatCard {
+  entity_key: string;
+  title: string;
+  subtitle: string;
+  entity_type: string;
+  price?: number | null;
+  currency?: string | null;
+  in_stock?: boolean | null;
+  action_url?: string | null;
+  relations: KnowledgeGraphRelation[];
+}
+
+export interface ToolExecutionTrace {
+  tool_name: string;
+  provider_type: string;
+  status: string;
+  latency_ms: number;
+}
+
+export interface SandboxChatResponse {
+  call_session_id: string;
+  reply: string;
+  cards: ChatCard[];
+  retrieval_mode: string;
+  rag_ms: number;
+  vector_ms: number;
+  graph_ms: number;
+  vector_hits: KnowledgeSearchMatch[];
+  graph_hits: KnowledgeGraphMatch[];
+  memory_hydrated: boolean;
+  llm_provider: string;
+  llm_model: string;
+  latency_ms: number;
+  tools_used?: ToolExecutionTrace[];
 }
 
 export interface SandboxSession {
@@ -192,7 +287,7 @@ export interface CallRecording {
   format: string;
   duration_seconds: number;
   size_bytes: number;
-  is_encrypted: boolean;
+  is_encrypted: boolean | null;
   retention_until: string | null;
   playback_url: string | null;
 }
@@ -210,6 +305,18 @@ export interface ToolExecution {
   executed_at: string;
 }
 
+export interface QARubric {
+  compliance_score?: number;
+  grounding_score?: number;
+  objection_score?: number;
+  closing_score?: number;
+  flagged_issues?: string[];
+  judge_provider?: string;
+  judge_model?: string;
+  guardrail_blocks?: number;
+  turns_evaluated?: number;
+}
+
 export interface CallSessionDetail extends CallSession {
   transcripts: TranscriptSegment[];
   outcome: {
@@ -217,6 +324,10 @@ export interface CallSessionDetail extends CallSession {
     sentiment: string | null;
     objections_json: string[];
     summary: string | null;
+    next_step?: string | null;
+    qa_score?: number | null;
+    qa_rubric_json?: QARubric | null;
+    qa_evaluated_at?: string | null;
   } | null;
   qualification: {
     is_qualified: boolean;
@@ -235,7 +346,7 @@ export interface CallSessionDetail extends CallSession {
     sip_minutes?: number;
     p50_turn_latency_ms: number | null;
     p95_turn_latency_ms: number | null;
-    measured_cost_usd: number;
+    measured_cost_usd: number | null;
     cost_is_estimated: boolean;
   } | null;
   recording?: CallRecording | null;
@@ -260,16 +371,28 @@ export interface CallAppointment {
   created_at: string;
 }
 
+export type KnowledgeStorageMode = "vector" | "neo4j_graph" | "hybrid";
+
 export interface KnowledgeSource {
   id: string;
   organization_id: string;
   name: string;
   description: string | null;
   source_type: string;
+  storage_mode: KnowledgeStorageMode;
   embedding_model: string;
   status: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface KnowledgeStoreRecommendation {
+  filename: string;
+  recommended_mode: KnowledgeStorageMode;
+  reason: string;
+  detected_columns: string[];
+  record_count: number;
+  has_neo4j_provider: boolean;
 }
 
 export interface KnowledgeDocument {
@@ -297,11 +420,43 @@ export interface KnowledgeSearchMatch {
   metadata_json: Record<string, unknown>;
 }
 
+export interface KnowledgeGraphRelation {
+  relation: string;
+  direction: string;
+  entity_key: string;
+  entity_type?: string | null;
+  name?: string | null;
+  price?: number | null;
+  in_stock?: boolean | null;
+  action_url?: string | null;
+}
+
+export interface KnowledgeGraphMatch {
+  entity_key: string;
+  source_id: string;
+  document_id: string;
+  entity_type: string;
+  name: string;
+  summary: string;
+  category?: string | null;
+  price?: number | null;
+  currency?: string | null;
+  in_stock?: boolean | null;
+  action_url?: string | null;
+  attributes: Record<string, unknown>;
+  relations: KnowledgeGraphRelation[];
+  score: number;
+}
+
 export interface KnowledgeQueryResponse {
   query: string;
   retrieval_mode: string;
+  storage_mode?: string;
   rag_ms: number;
+  vector_ms?: number;
+  graph_ms?: number;
   matches: KnowledgeSearchMatch[];
+  graph_matches?: KnowledgeGraphMatch[];
 }
 
 export interface AgentKnowledgeLink {
@@ -565,6 +720,7 @@ export interface AnalyticsOverview {
   avg_p95_turn_latency_ms: number | null;
   actual_measured_cost_usd: number;
   estimated_cost_usd: number;
+  calls_without_cost?: number;
   combined_cost_usd: number;
   active_campaigns: number;
   total_campaigns: number;
@@ -621,12 +777,67 @@ export interface ProviderAnalyticsItem {
   estimated_cost_usd: number;
 }
 
+export interface AnalyticsQAVersionItem {
+  agent_id: string;
+  agent_name: string;
+  agent_version_id: string;
+  version_number: number;
+  evaluated_calls: number;
+  avg_overall_score: number | null;
+  avg_compliance_score: number | null;
+  avg_grounding_score: number | null;
+  avg_objection_score: number | null;
+  avg_closing_score: number | null;
+  compliance_pass_rate: number | null;
+}
+
+export interface AnalyticsQACallItem {
+  call_session_id: string;
+  agent_id: string;
+  agent_name: string;
+  agent_version_id: string;
+  version_number: number;
+  direction: string;
+  overall_score: number;
+  compliance_score: number | null;
+  grounding_score: number | null;
+  objection_score: number | null;
+  closing_score: number | null;
+  sentiment: string | null;
+  flagged_issues: string[];
+  summary: string | null;
+  evaluated_at: string;
+}
+
+export interface AnalyticsQA {
+  evaluated_calls: number;
+  avg_overall_score: number | null;
+  avg_compliance_score: number | null;
+  avg_grounding_score: number | null;
+  avg_objection_score: number | null;
+  avg_closing_score: number | null;
+  compliance_pass_rate: number | null;
+  versions: AnalyticsQAVersionItem[];
+  calls: AnalyticsQACallItem[];
+}
+
+export interface FaqCacheEntry {
+  id: string;
+  agent_version_id: string;
+  canonical_question: string;
+  answer_text: string;
+  hit_count: number;
+  last_hit_at: string | null;
+  created_at: string;
+}
+
 export interface LeadErasureResult {
   lead_id: string;
   erased_at: string;
   anonymized_calls: number;
   redacted_transcripts: number;
   deleted_recordings: number;
+  pending_recording_deletions: number;
   redacted_consents: number;
   cancelled_callbacks: number;
   suppressions_processed: number;

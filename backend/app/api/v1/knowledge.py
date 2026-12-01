@@ -18,6 +18,7 @@ from app.schemas.knowledge import (
     KnowledgeQueryResponse,
     KnowledgeSourceCreate,
     KnowledgeSourceOut,
+    KnowledgeStoreRecommendationOut,
     KnowledgeTextIngestRequest,
 )
 from app.services.knowledge_service import KnowledgeService
@@ -39,9 +40,7 @@ async def list_knowledge_bases(
     )
     return PaginatedResponse(
         items=[KnowledgeSourceOut.model_validate(item) for item in items],
-        meta=PaginationMeta(
-            page=page, page_size=page_size, total=total, total_pages=total_pages
-        ),
+        meta=PaginationMeta(page=page, page_size=page_size, total=total, total_pages=total_pages),
     )
 
 
@@ -59,6 +58,26 @@ async def create_knowledge_base(
     service = KnowledgeService(session, settings)
     source = await service.create_source(current_user.organization_id, payload)
     return KnowledgeSourceOut.model_validate(source)
+
+
+@router.post(
+    "/knowledge-bases/recommend-store",
+    response_model=KnowledgeStoreRecommendationOut,
+)
+async def recommend_knowledge_store(
+    file: UploadFile = File(...),
+    current_user: User = Depends(require_roles("owner", "admin", "operator")),
+    session: AsyncSession = Depends(get_db_session),
+    settings: Settings = Depends(get_settings),
+) -> KnowledgeStoreRecommendationOut:
+    """Inspect a sample CSV/JSON/PDF/DOCX file and recommend Vector, Neo4j Graph, or Hybrid."""
+    data = await file.read()
+    service = KnowledgeService(session, settings)
+    return await service.recommend_store(
+        current_user.organization_id,
+        filename=file.filename or "upload.txt",
+        data=data,
+    )
 
 
 @router.get("/knowledge-bases/{source_id}", response_model=KnowledgeSourceOut)

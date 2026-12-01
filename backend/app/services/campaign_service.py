@@ -372,7 +372,10 @@ class CampaignService:
         actor_user_id: uuid.UUID,
         campaign_id: uuid.UUID,
     ) -> CampaignDetailOut:
-        return await self._transition_status(
+        from app.services.background_jobs import enqueue_job, require_background_worker
+
+        await require_background_worker(self._settings)
+        result = await self._transition_status(
             organization_id=organization_id,
             actor_user_id=actor_user_id,
             campaign_id=campaign_id,
@@ -380,6 +383,14 @@ class CampaignService:
             target_status="running",
             action_name="campaign.start",
         )
+        await enqueue_job(
+            self._settings,
+            "dispatch_campaign_task",
+            str(organization_id),
+            str(campaign_id),
+            job_id=f"campaign-start:{campaign_id}:{uuid.uuid4().hex}",
+        )
+        return result
 
     async def pause_campaign(
         self,
@@ -528,6 +539,19 @@ class CampaignService:
                 organization_id, campaign.id, now=now, limit=max(budget * 3, budget)
             )
             for cl, lead in due_items:
+                claimed = await self._session.scalar(
+                    select(CampaignLead)
+                    .where(
+                        CampaignLead.id == cl.id,
+                        CampaignLead.organization_id == organization_id,
+                        CampaignLead.state.in_(["pending", "retry_scheduled"]),
+                    )
+                    .with_for_update(skip_locked=True)
+                    .execution_options(populate_existing=True)
+                )
+                if claimed is None:
+                    continue
+                cl = claimed
                 if cl.attempt_count >= campaign.max_attempts:
                     cl.state = "failed"
                     continue
@@ -535,7 +559,7 @@ class CampaignService:
                 next_attempt = cl.attempt_count + 1
                 idempotency_key = f"camp-{campaign.id}-lead-{lead.id}-att-{next_attempt}"
                 existing_job = await self._repo.get_call_job_by_idempotency_key(idempotency_key)
-                if existing_job is not None:
+                if existing_job is not None and existing_job.status != "deferred":
                     continue
 
                 compliance, _, _ = await self._compliance.evaluate_outbound_call(
@@ -555,12 +579,8 @@ class CampaignService:
                         deferred_capacity += 1
                         notes.append("; ".join(compliance.reasons))
                         break
-                    elif (
-                        not compliance.within_calling_hours
-                        and (
-                            compliance.has_valid_consent
-                            or campaign.campaign_type == "internal_test"
-                        )
+                    elif not compliance.within_calling_hours and (
+                        compliance.has_valid_consent or campaign.campaign_type == "internal_test"
                     ):
                         cl.state = "retry_scheduled"
                         cl.next_attempt_at = now + timedelta(
@@ -576,17 +596,24 @@ class CampaignService:
                     deferred_capacity += 1
                     break
 
-                job = CallJob(
-                    organization_id=organization_id,
-                    campaign_id=campaign.id,
-                    campaign_lead_id=cl.id,
-                    lead_id=lead.id,
-                    idempotency_key=idempotency_key,
-                    status="queued",
-                    scheduled_for=now,
-                )
-                self._repo.add_call_job(job)
-                await self._session.flush()
+                if existing_job is None:
+                    job = CallJob(
+                        organization_id=organization_id,
+                        campaign_id=campaign.id,
+                        campaign_lead_id=cl.id,
+                        lead_id=lead.id,
+                        idempotency_key=idempotency_key,
+                        status="dispatching",
+                        scheduled_for=now,
+                    )
+                    self._repo.add_call_job(job)
+                else:
+                    job = existing_job
+                    job.status = "dispatching"
+                    job.scheduled_for = now
+                cl.state = "dialing"
+                cl.attempt_count = next_attempt
+                await self._session.commit()
 
                 try:
                     call_out = await self._telephony.initiate_outbound_call(
@@ -614,13 +641,23 @@ class CampaignService:
                     cl.next_attempt_at = None
                     dispatched_ids.append(call_out.call_session_id)
                 except ValidationDomainError as exc:
-                    job.status = "failed"
                     job.error_message = str(exc)
-                    if "CPS rate limit" in str(exc) or "concurrency" in str(exc).lower():
+                    if exc.error_code == "dispatch_outcome_unknown":
+                        job.status = "dispatch_unknown"
+                        notes.append(
+                            "Carrier outcome is unknown; this lead remains reserved for "
+                            "reconciliation"
+                        )
+                        continue
+                    job.status = "failed"
+                    if "CPS" in str(exc) or "concurrency" in str(exc).lower():
+                        job.status = "deferred"
+                        cl.attempt_count -= 1
+                        cl.state = "retry_scheduled"
+                        cl.next_attempt_at = now + timedelta(seconds=1)
                         deferred_capacity += 1
                         notes.append(str(exc))
                         break
-                    cl.attempt_count = next_attempt
                     if cl.attempt_count >= campaign.max_attempts:
                         cl.state = "failed"
                     else:
@@ -628,7 +665,7 @@ class CampaignService:
                         cl.next_attempt_at = now + timedelta(
                             minutes=campaign.retry_interval_minutes
                         )
-                    notes.append(f"Dispatch error for {lead.phone_e164}: {exc}")
+                    notes.append(f"Dispatch failed for lead {lead.id}: {exc}")
 
         open_remaining = await self._repo.count_open_campaign_leads(organization_id, campaign.id)
         counts_now = await self._repo.get_campaign_state_counts(organization_id, campaign.id)
@@ -686,15 +723,11 @@ class CampaignService:
 
         if call_session.call_job_id:
             job = (
-                await session.execute(
-                    select(CallJob).where(CallJob.id == call_session.call_job_id)
-                )
+                await session.execute(select(CallJob).where(CallJob.id == call_session.call_job_id))
             ).scalar_one_or_none()
             if job:
                 job.status = (
-                    "completed"
-                    if call_session.status in {"completed", "transferred"}
-                    else "failed"
+                    "completed" if call_session.status in {"completed", "transferred"} else "failed"
                 )
 
         reason = (call_session.termination_reason or "").lower()

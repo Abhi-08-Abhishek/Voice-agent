@@ -26,10 +26,6 @@ export class ApiError extends Error {
   }
 }
 
-export function clearApiCache(): void {
-  // Maintained for compatibility
-}
-
 export async function apiFetch<T>(
   path: string,
   options: RequestInit = {}

@@ -3,18 +3,21 @@ from __future__ import annotations
 import hashlib
 import io
 import json
-import math
 import re
 from pathlib import Path
-from typing import Any
 
 import docx
-import httpx
 from pypdf import PdfReader
 
+from agent_core.constants import DEFAULT_EMBEDDING_MODEL
+from agent_core.embeddings import (
+    cosine_similarity,
+    fetch_openai_embeddings,
+    lexical_similarity,
+    tokenize_text,
+)
 from app.core.exceptions import ValidationDomainError
 
-_TOKEN_RE = re.compile(r"[A-Za-z0-9\u0900-\u097F]+")
 SUPPORTED_EXTENSIONS = {".txt", ".md", ".csv", ".json", ".pdf", ".docx"}
 
 
@@ -106,56 +109,26 @@ async def generate_embeddings(
     texts: list[str],
     *,
     api_key: str,
-    model: str = "text-embedding-3-small",
+    model: str = DEFAULT_EMBEDDING_MODEL,
 ) -> list[list[float]] | None:
-    """Generate real dense embeddings when an OpenAI-compatible key is configured."""
-    if not api_key or not texts:
-        return None
-
-    async with httpx.AsyncClient(timeout=20.0) as client:
-        response = await client.post(
-            "https://api.openai.com/v1/embeddings",
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-            },
-            json={"input": texts, "model": model},
-        )
-    if response.status_code != 200:
-        raise ValidationDomainError(
-            f"Embedding provider returned HTTP {response.status_code}: {response.text[:300]}"
-        )
-    payload: dict[str, Any] = response.json()
-    items = sorted(payload.get("data", []), key=lambda item: int(item.get("index", 0)))
-    if len(items) != len(texts):
-        raise ValidationDomainError("Embedding response count mismatch")
-    return [list(map(float, item["embedding"])) for item in items]
+    """Generate real dense embeddings via shared agent_core.embeddings."""
+    try:
+        return await fetch_openai_embeddings(texts, api_key=api_key, model=model)
+    except ValueError as exc:
+        raise ValidationDomainError(str(exc)) from exc
 
 
 def tokenize(text: str) -> list[str]:
-    return [tok.lower() for tok in _TOKEN_RE.findall(text)]
+    return tokenize_text(text)
 
 
-def lexical_similarity(query: str, content: str) -> float:
-    """Compute normalized token overlap + substring phrase bonus in [0.0, 1.0]."""
-    q_tokens = set(tokenize(query))
-    if not q_tokens:
-        return 0.0
-    c_tokens = set(tokenize(content))
-    if not c_tokens:
-        return 0.0
-    overlap = len(q_tokens & c_tokens) / len(q_tokens)
-    phrase_bonus = 0.2 if query.strip().lower() in content.lower() else 0.0
-    return min(1.0, overlap * 0.85 + phrase_bonus)
-
-
-def cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
-    if not vec_a or not vec_b or len(vec_a) != len(vec_b):
-        return 0.0
-    dot = sum(a * b for a, b in zip(vec_a, vec_b, strict=False))
-    norm_a = math.sqrt(sum(a * a for a in vec_a))
-    norm_b = math.sqrt(sum(b * b for b in vec_b))
-    if norm_a == 0.0 or norm_b == 0.0:
-        return 0.0
-    # Clamp cosine similarity to [0.0, 1.0]
-    return max(0.0, min(1.0, dot / (norm_a * norm_b)))
+__all__ = [
+    "SUPPORTED_EXTENSIONS",
+    "chunk_text",
+    "compute_sha256",
+    "cosine_similarity",
+    "extract_text_from_bytes",
+    "generate_embeddings",
+    "lexical_similarity",
+    "tokenize",
+]

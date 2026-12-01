@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
+from app.core.config import Settings, get_settings
 from app.db.models.identity import User
 from app.db.session import get_db_session
 from app.schemas.common import MessageResponse
@@ -258,9 +259,10 @@ async def consolidate_memory(
     payload: MemoryConsolidateRequest,
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db_session),
+    settings: Settings = Depends(get_settings),
 ) -> MemoryConsolidateResponse:
     """Analyze recent call episodes and consolidate durable facts into Tier 2 semantic memory."""
-    worker = MemoryConsolidationWorker(session)
+    worker = MemoryConsolidationWorker(session, settings)
     result = await worker.consolidate_caller_memory(
         current_user.organization_id, lead_id=payload.lead_id, phone_e164=payload.phone_e164
     )

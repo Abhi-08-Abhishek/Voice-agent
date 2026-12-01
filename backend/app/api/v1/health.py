@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import contextlib
 from typing import Any
 
 import redis.asyncio as aioredis
@@ -52,24 +51,19 @@ async def readiness_check(
     except Exception:
         db_status = "error"
 
-    redis_status = "disabled"
-    if settings.arq_enabled or settings.app_env in {"staging", "production"}:
-        client: aioredis.Redis | None = None
-        try:
-            client = aioredis.from_url(settings.redis_url, socket_connect_timeout=1.5)
-            await client.ping()
-            redis_status = "connected"
-        except Exception:
-            redis_status = "unreachable"
-        finally:
-            if client is not None:
-                with contextlib.suppress(Exception):
-                    await client.aclose()
-
-    ready = db_status == "connected" and (
-        redis_status in {"connected", "disabled"}
-        or settings.app_env not in {"staging", "production"}
-    )
+    redis_status = "unreachable"
+    worker_status = "offline"
+    client = aioredis.from_url(settings.redis_url, socket_connect_timeout=1.5, socket_timeout=1.5)
+    try:
+        await client.ping()
+        redis_status = "connected"
+        if await client.exists("workers:arq:heartbeat"):
+            worker_status = "online"
+    except Exception:
+        pass
+    finally:
+        await client.aclose()
+    ready = db_status == "connected" and redis_status == "connected" and worker_status == "online"
     if not ready:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
     return {
@@ -77,6 +71,7 @@ async def readiness_check(
         "environment": settings.app_env,
         "database": db_status,
         "redis": redis_status,
+        "background_worker": worker_status,
     }
 
 
@@ -106,9 +101,7 @@ async def prometheus_metrics(
     pending_jobs = int(
         (
             await session.execute(
-                select(func.count(CallJob.id)).where(
-                    CallJob.status.in_(["queued", "dispatching"])
-                )
+                select(func.count(CallJob.id)).where(CallJob.status.in_(["queued", "dispatching"]))
             )
         ).scalar_one()
         or 0

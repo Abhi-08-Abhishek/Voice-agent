@@ -2,16 +2,25 @@ from __future__ import annotations
 
 import json
 import uuid
-import structlog
 from datetime import UTC, datetime
 from typing import Any
 
+import structlog
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import NotFoundError
-from app.db.models.call import CallOutcome, CallQualification, CallSession, TranscriptSegment
+from agent_core.prompts import QA_JUDGE_SYSTEM_PROMPT, normalize_qa_judge_payload
+from app.core.config import Settings, get_settings
+from app.core.exceptions import NotFoundError, ValidationDomainError
+from app.db.models.agent import AgentVersion
+from app.db.models.call import (
+    CallAppointment,
+    CallOutcome,
+    CallQualification,
+    ToolExecution,
+)
 from app.repositories.call_repo import CallRepository
+from app.services.llm_client import invoke_llm_chat, resolve_org_llm_credentials
 
 logger = structlog.get_logger(__name__)
 
@@ -19,164 +28,230 @@ logger = structlog.get_logger(__name__)
 class CallQAService:
     """Automated LLM-as-a-Judge post-call quality scoring and compliance evaluator."""
 
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(self, session: AsyncSession, settings: Settings | None = None) -> None:
         self._session = session
+        self._settings = settings or get_settings()
         self._call_repo = CallRepository(session)
 
     async def evaluate_call_session(
         self,
         organization_id: uuid.UUID,
         call_id: uuid.UUID,
+        *,
+        raise_on_empty: bool = True,
     ) -> dict[str, Any]:
-        """Execute post-call evaluation, updating CallOutcome and CallQualification."""
+        """Execute LLM-as-a-Judge evaluation using real transcript & tool evidence."""
         call = await self._call_repo.get_call(organization_id, call_id)
         if not call:
             raise NotFoundError("Call session not found")
 
+        if call.status not in {"completed", "transferred"} or call.termination_reason in {
+            "data_erased",
+            "data_expired",
+        }:
+            return {"evaluated": False, "reason": "session_not_eligible"}
+        from sqlalchemy import text
+
+        lock_key = int.from_bytes(call_id.bytes[8:], "big", signed=True)
+        if not await self._session.scalar(
+            text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": lock_key}
+        ):
+            return {"evaluated": False, "reason": "already_running"}
+        existing = await self._session.scalar(
+            select(CallOutcome).where(
+                CallOutcome.call_session_id == call_id,
+                CallOutcome.organization_id == organization_id,
+            )
+        )
+        if existing and existing.qa_evaluated_at:
+            return {"evaluated": True, "reason": "already_evaluated"}
         transcripts = await self._call_repo.list_transcripts(organization_id, call_id)
         if not transcripts:
+            if raise_on_empty:
+                raise ValidationDomainError(
+                    "Cannot evaluate QA on a call session with zero transcript segments"
+                )
             return {
-                "compliance_score": 100,
-                "objection_score": 100,
-                "sentiment": "neutral",
-                "summary": "Call ended before speech was exchanged.",
-                "next_step": "Retry contact",
-                "is_qualified": False,
+                "evaluated": False,
+                "reason": "no_transcripts",
+                "call_session_id": str(call.id),
             }
 
-        # Build transcript representation
-        dialogue_lines: list[str] = []
-        customer_utterances = 0
-        agent_utterances = 0
+        dialogue_lines = [
+            f"{seg.speaker.capitalize()}{' [interrupted]' if seg.was_interrupted else ''}: "
+            f"{seg.text}"
+            for seg in transcripts
+        ]
 
-        for seg in transcripts:
-            dialogue_lines.append(f"{seg.speaker.capitalize()}: {seg.text}")
-            if seg.speaker == "customer":
-                customer_utterances += 1
-            elif seg.speaker == "agent":
-                agent_utterances += 1
-
-        full_dialogue = "\n".join(dialogue_lines)
-
-        # Calibrated heuristic and rubric-based QA assessment
-        # Evaluates compliance, objection resolution, and engagement warmth
-        opted_out = any(
-            "[opt-out" in line.lower() or "remove me" in line.lower() or "don't call" in line.lower()
-            for line in dialogue_lines
+        tool_rows = (
+            (
+                await self._session.execute(
+                    select(ToolExecution)
+                    .where(
+                        ToolExecution.organization_id == organization_id,
+                        ToolExecution.call_session_id == call.id,
+                    )
+                    .order_by(ToolExecution.executed_at.asc())
+                )
+            )
+            .scalars()
+            .all()
         )
-        has_appointment = any(
-            "booked" in line.lower() or "scheduled" in line.lower() or "meet.google" in line.lower()
-            for line in dialogue_lines
+
+        blocked_guardrails = [
+            t for t in tool_rows if t.tool_name == "output_guardrail" or t.status == "blocked"
+        ]
+        tool_evidence = [
+            f"- {t.tool_name} ({t.provider_type}) status={t.status}" for t in tool_rows[:12]
+        ]
+        appt_count = len(
+            (
+                await self._session.execute(
+                    select(CallAppointment.id).where(
+                        CallAppointment.organization_id == organization_id,
+                        CallAppointment.call_session_id == call.id,
+                    )
+                )
+            ).all()
         )
-        objections_detected: list[str] = []
-        for line in dialogue_lines:
-            lower = line.lower()
-            if "expensive" in lower or "price" in lower or "cost" in lower:
-                if "pricing" not in objections_detected:
-                    objections_detected.append("pricing")
-            if "busy" in lower or "no time" in lower or "later" in lower:
-                if "timing" not in objections_detected:
-                    objections_detected.append("timing")
-            if "competitor" in lower or "already using" in lower:
-                if "competitor" not in objections_detected:
-                    objections_detected.append("competitor")
+        qual_row = (
+            await self._session.execute(
+                select(CallQualification).where(
+                    CallQualification.organization_id == organization_id,
+                    CallQualification.call_session_id == call.id,
+                )
+            )
+        ).scalar_one_or_none()
+        version_row = (
+            await self._session.execute(
+                select(AgentVersion).where(AgentVersion.id == call.agent_version_id)
+            )
+        ).scalar_one_or_none()
 
-        # Compute deterministic baseline scores
-        compliance_score = 100
-        if opted_out:
-            sentiment = "opted_out"
-            next_step = "Do not contact (Suppressed per customer request)"
-            summary = "Customer requested opt-out. Agent gracefully acknowledged and closed session."
-            is_qualified = False
-            overall_score = 10
-        elif has_appointment:
-            sentiment = "positive"
-            next_step = "Prepare demo deck and send calendar invite confirmation"
-            summary = "High-intent conversation. Product demo slot successfully scheduled."
-            is_qualified = True
-            overall_score = 95
-        elif customer_utterances >= 3:
-            sentiment = "positive" if not objections_detected else "neutral"
-            next_step = "Send follow-up email with product overview and pricing sheet"
-            summary = f"Engaged prospect discussing team workflows. Objections raised: {objections_detected or ['none']}."
-            is_qualified = customer_utterances >= 5
-            overall_score = 75 if is_qualified else 60
-        else:
-            sentiment = "neutral"
-            next_step = "Follow up via SMS/WhatsApp or retry outbound call tomorrow"
-            summary = "Short interaction with minimal customer response."
-            is_qualified = False
-            overall_score = 40
+        provider_key, api_key, default_model = await resolve_org_llm_credentials(
+            self._session,
+            self._settings,
+            organization_id=organization_id,
+            provider_id=version_row.llm_provider_id if version_row else None,
+            provider_key=version_row.llm_provider_key if version_row else None,
+        )
+        if version_row is None:
+            raise ValidationDomainError("The call's agent version is unavailable")
+        judge_model = (
+            default_model
+            if version_row.engine_mode == "realtime_multimodal"
+            else version_row.llm_model
+        )
 
-        objection_score = 90 if not objections_detected else 82
+        evidence_block = (
+            f"Call Direction: {call.direction} | Status: {call.status} | Duration: "
+            f"{call.duration_seconds}s\n"
+            f"Booked Appointments: {appt_count}\n"
+            f"Qualification Captured: {bool(qual_row and qual_row.is_qualified)} "
+            f"(score={qual_row.score if qual_row else 'none'})\n"
+            f"Guardrail Blocks Triggered: {len(blocked_guardrails)}\n"
+            f"Tools Executed:\n" + ("\n".join(tool_evidence) if tool_evidence else "- None")
+        )
 
+        raw_judge = await invoke_llm_chat(
+            provider_key=provider_key,
+            api_key=api_key,
+            model=judge_model,
+            temperature=0.0,
+            messages=[
+                {"role": "system", "content": QA_JUDGE_SYSTEM_PROMPT},
+                {
+                    "role": "user",
+                    "content": f"{evidence_block}\n\nTranscript:\n" + "\n".join(dialogue_lines),
+                },
+            ],
+            max_tokens=700,
+            json_mode=True,
+        )
+
+        try:
+            graded = normalize_qa_judge_payload(
+                raw_judge,
+                blocked_guardrails_count=len(blocked_guardrails),
+                opt_out_detected=any(t.tool_name == "record_opt_out" for t in tool_rows),
+                turns_evaluated=len(transcripts),
+                judge_provider=provider_key,
+                judge_model=judge_model,
+            )
+        except (json.JSONDecodeError, ValueError) as exc:
+            raise ValidationDomainError(f"QA judge LLM returned invalid scorecard: {exc}") from exc
+
+        await self._session.refresh(call, with_for_update=True)
+        if call.termination_reason in {"data_erased", "data_expired"}:
+            return {"evaluated": False, "reason": "session_erased"}
         now = datetime.now(UTC)
-
-        # Upsert CallOutcome
         outcome_stmt = select(CallOutcome).where(CallOutcome.call_session_id == call.id)
         outcome = (await self._session.execute(outcome_stmt)).scalar_one_or_none()
+        inferred_outcome_type = (
+            "opted_out"
+            if graded["sentiment"] == "opted_out"
+            else ("appointment_booked" if appt_count > 0 else "completed")
+        )
         if not outcome:
             outcome = CallOutcome(
                 id=uuid.uuid4(),
                 call_session_id=call.id,
                 organization_id=organization_id,
-                outcome_type="appointment_booked" if has_appointment else ("opted_out" if opted_out else "completed"),
-                sentiment=sentiment,
-                objections_json=objections_detected,
-                summary=summary,
-                next_step=next_step,
+                outcome_type=inferred_outcome_type,
+                sentiment=graded["sentiment"],
+                objections_json=graded["objections"],
+                summary=graded["summary"] or None,
+                next_step=graded["next_step"],
+                qa_score=graded["overall_score"],
+                qa_rubric_json=graded["rubric_json"],
+                qa_evaluated_at=now,
                 created_at=now,
                 updated_at=now,
             )
             self._session.add(outcome)
         else:
-            outcome.sentiment = sentiment
-            outcome.objections_json = objections_detected
-            outcome.summary = summary
-            outcome.next_step = next_step
+            outcome.sentiment = graded["sentiment"]
+            if graded["objections"]:
+                outcome.objections_json = graded["objections"]
+            if graded["summary"]:
+                outcome.summary = graded["summary"]
+            if graded["next_step"]:
+                outcome.next_step = graded["next_step"]
+            outcome.qa_score = graded["overall_score"]
+            outcome.qa_rubric_json = graded["rubric_json"]
+            outcome.qa_evaluated_at = now
             outcome.updated_at = now
-
-        # Upsert CallQualification
-        qual_stmt = select(CallQualification).where(CallQualification.call_session_id == call.id)
-        qual = (await self._session.execute(qual_stmt)).scalar_one_or_none()
-        if not qual:
-            qual = CallQualification(
-                id=uuid.uuid4(),
-                call_session_id=call.id,
-                organization_id=organization_id,
-                is_qualified=is_qualified,
-                score=overall_score,
-                answers_json={
-                    "compliance_score": compliance_score,
-                    "objection_score": objection_score,
-                    "customer_turns": customer_utterances,
-                    "agent_turns": agent_utterances,
-                },
-                created_at=now,
-                updated_at=now,
-            )
-            self._session.add(qual)
-        else:
-            qual.is_qualified = is_qualified
-            qual.score = overall_score
-            qual.answers_json = {
-                "compliance_score": compliance_score,
-                "objection_score": objection_score,
-                "customer_turns": customer_utterances,
-                "agent_turns": agent_utterances,
-            }
-            qual.updated_at = now
 
         await self._session.commit()
 
         return {
+            "evaluated": True,
             "call_session_id": str(call.id),
-            "compliance_score": compliance_score,
-            "objection_score": objection_score,
-            "overall_score": overall_score,
-            "is_qualified": is_qualified,
-            "sentiment": sentiment,
-            "objections": objections_detected,
-            "summary": summary,
-            "next_step": next_step,
+            "compliance_score": graded["compliance_score"],
+            "grounding_score": graded["grounding_score"],
+            "objection_score": graded["objection_score"],
+            "closing_score": graded["closing_score"],
+            "overall_score": graded["overall_score"],
+            "is_qualified": bool(qual_row and qual_row.is_qualified),
+            "sentiment": graded["sentiment"],
+            "objections": graded["objections"],
+            "flagged_issues": graded["flagged_issues"],
+            "summary": graded["summary"],
+            "next_step": graded["next_step"],
+            "judge_model": judge_model,
+            "evaluated_at": now.isoformat(),
         }
+
+
+async def schedule_call_qa_evaluation(
+    organization_id: uuid.UUID, call_session_id: uuid.UUID, settings: Settings
+) -> None:
+    from app.services.background_jobs import enqueue_job
+
+    await enqueue_job(
+        settings,
+        "evaluate_call_qa",
+        str(organization_id),
+        str(call_session_id),
+        job_id=f"evaluate_call_qa:{call_session_id}",
+    )

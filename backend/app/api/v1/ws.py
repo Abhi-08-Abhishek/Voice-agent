@@ -8,13 +8,9 @@ import redis.asyncio as aioredis
 from fastapi import APIRouter, Depends, Query, WebSocket, WebSocketDisconnect, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.clerk import verify_clerk_token
 from app.core.config import Settings, get_settings
-from app.core.exceptions import UnauthorizedError
-from app.core.security import decode_token
 from app.db.session import get_db_session
 from app.repositories.call_repo import CallRepository
-from app.repositories.identity_repo import IdentityRepository
 from app.schemas.call import TranscriptSegmentOut
 
 router = APIRouter(prefix="/ws", tags=["Live WebSocket"])
@@ -28,35 +24,18 @@ async def _authenticate_ws(
     if not token:
         return None
 
-    # 1. Clerk RS256 token verification
-    try:
-        clerk_claims = verify_clerk_token(token)
-        if clerk_claims and "sub" in clerk_claims:
-            clerk_user_id = str(clerk_claims["sub"])
-            user = await IdentityRepository(session).get_user_by_clerk_id(clerk_user_id)
-            if user and user.is_active:
-                return user.organization_id
-    except Exception:
-        pass
+    from fastapi.security import HTTPAuthorizationCredentials
 
-    # 2. Legacy / Internal HS256 token verification
+    from app.api.deps import get_current_user
+    from app.core.exceptions import AppError
+
     try:
-        claims = decode_token(
-            token,
-            secret_key=settings.jwt_secret_key,
-            algorithm=settings.jwt_algorithm,
-            issuer=settings.jwt_issuer,
-            expected_type="access",
+        user = await get_current_user(
+            HTTPAuthorizationCredentials(scheme="Bearer", credentials=token), session, settings
         )
-        user_id = uuid.UUID(claims["sub"])
-        org_id = uuid.UUID(claims["org_id"])
-        user = await IdentityRepository(session).get_user_by_id(user_id)
-        if user and user.is_active and user.organization_id == org_id:
-            return org_id
-    except (UnauthorizedError, KeyError, ValueError, Exception):
-        pass
-
-    return None
+        return user.organization_id
+    except AppError:
+        return None
 
 
 @router.websocket("/calls/{call_id}")
@@ -103,7 +82,7 @@ async def stream_call_events(
     redis_client: aioredis.Redis | None = None
     pubsub = None
     try:
-        redis_client = aioredis.from_url(settings.redis_url, decode_responses=True)
+        redis_client = aioredis.from_url(settings.redis_url, decode_responses=True, protocol=2)
         await redis_client.ping()
         pubsub = redis_client.pubsub()
         await pubsub.subscribe(f"calls:{call_id}:events")
@@ -116,9 +95,7 @@ async def stream_call_events(
     try:
         while True:
             if pubsub is not None:
-                message = await pubsub.get_message(
-                    ignore_subscribe_messages=True, timeout=1.0
-                )
+                message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=1.0)
                 if message and isinstance(message.get("data"), str):
                     await websocket.send_json(json.loads(message["data"]))
                     continue
@@ -146,17 +123,13 @@ async def stream_call_events(
                     }
                 )
 
-            new_segments = await call_repo.list_transcripts(
-                org_id, call_id, after_seq=last_seq
-            )
+            new_segments = await call_repo.list_transcripts(org_id, call_id, after_seq=last_seq)
             for seg in new_segments:
                 last_seq = max(last_seq, seg.sequence_num)
                 await websocket.send_json(
                     {
                         "type": "transcript_segment",
-                        "segment": TranscriptSegmentOut.model_validate(seg).model_dump(
-                            mode="json"
-                        ),
+                        "segment": TranscriptSegmentOut.model_validate(seg).model_dump(mode="json"),
                     }
                 )
     except WebSocketDisconnect:

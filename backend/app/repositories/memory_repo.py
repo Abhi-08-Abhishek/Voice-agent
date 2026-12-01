@@ -1,10 +1,9 @@
 from __future__ import annotations
 
 import uuid
-from datetime import date
-from typing import Sequence
+from collections.abc import Sequence
 
-from sqlalchemy import and_, desc, or_, select
+from sqlalchemy import and_, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.memory import (
@@ -54,14 +53,7 @@ class MemoryRepository:
         phone_e164: str | None = None,
     ) -> Sequence[LeadMemoryProfile]:
         conditions = [LeadMemoryProfile.organization_id == organization_id]
-        if lead_id and phone_e164:
-            conditions.append(
-                or_(
-                    LeadMemoryProfile.lead_id == lead_id,
-                    LeadMemoryProfile.phone_e164 == phone_e164,
-                )
-            )
-        elif lead_id:
+        if lead_id:
             conditions.append(LeadMemoryProfile.lead_id == lead_id)
         elif phone_e164:
             conditions.append(LeadMemoryProfile.phone_e164 == phone_e164)
@@ -75,9 +67,7 @@ class MemoryRepository:
         self._session.add(profile)
         return profile
 
-    async def delete_profile_fact(
-        self, organization_id: uuid.UUID, profile_id: uuid.UUID
-    ) -> bool:
+    async def delete_profile_fact(self, organization_id: uuid.UUID, profile_id: uuid.UUID) -> bool:
         stmt = select(LeadMemoryProfile).where(
             LeadMemoryProfile.organization_id == organization_id,
             LeadMemoryProfile.id == profile_id,
@@ -95,6 +85,30 @@ class MemoryRepository:
         self._session.add(fact)
         return fact
 
+    @staticmethod
+    def _semantic_scope_conditions(
+        organization_id: uuid.UUID,
+        *,
+        lead_id: uuid.UUID | None = None,
+        phone_e164: str | None = None,
+        category: str | None = None,
+        is_active: bool = True,
+    ) -> list | None:
+        conditions = [
+            LeadMemorySemantic.organization_id == organization_id,
+            LeadMemorySemantic.is_active == is_active,
+        ]
+        if lead_id:
+            conditions.append(LeadMemorySemantic.lead_id == lead_id)
+        elif phone_e164:
+            conditions.append(LeadMemorySemantic.phone_e164 == phone_e164)
+        else:
+            return None
+
+        if category:
+            conditions.append(LeadMemorySemantic.category == category)
+        return conditions
+
     async def list_semantic_facts(
         self,
         organization_id: uuid.UUID,
@@ -104,29 +118,72 @@ class MemoryRepository:
         category: str | None = None,
         is_active: bool = True,
     ) -> Sequence[LeadMemorySemantic]:
-        conditions = [
-            LeadMemorySemantic.organization_id == organization_id,
-            LeadMemorySemantic.is_active == is_active,
-        ]
-        if lead_id and phone_e164:
-            conditions.append(
-                or_(
-                    LeadMemorySemantic.lead_id == lead_id,
-                    LeadMemorySemantic.phone_e164 == phone_e164,
-                )
-            )
-        elif lead_id:
-            conditions.append(LeadMemorySemantic.lead_id == lead_id)
-        elif phone_e164:
-            conditions.append(LeadMemorySemantic.phone_e164 == phone_e164)
-        else:
+        conditions = self._semantic_scope_conditions(
+            organization_id,
+            lead_id=lead_id,
+            phone_e164=phone_e164,
+            category=category,
+            is_active=is_active,
+        )
+        if conditions is None:
             return []
 
-        if category:
-            conditions.append(LeadMemorySemantic.category == category)
-
-        stmt = select(LeadMemorySemantic).where(and_(*conditions)).order_by(desc(LeadMemorySemantic.created_at))
+        stmt = (
+            select(LeadMemorySemantic)
+            .where(and_(*conditions))
+            .order_by(desc(LeadMemorySemantic.created_at))
+        )
         return (await self._session.execute(stmt)).scalars().all()
+
+    async def count_embedded_semantic_facts(
+        self,
+        organization_id: uuid.UUID,
+        *,
+        lead_id: uuid.UUID | None = None,
+        phone_e164: str | None = None,
+        category: str | None = None,
+    ) -> int:
+        conditions = self._semantic_scope_conditions(
+            organization_id,
+            lead_id=lead_id,
+            phone_e164=phone_e164,
+            category=category,
+        )
+        if conditions is None:
+            return 0
+        stmt = select(func.count()).where(
+            and_(*conditions), LeadMemorySemantic.embedding.is_not(None)
+        )
+        return int((await self._session.execute(stmt)).scalar_one())
+
+    async def fetch_pgvector_semantic_candidates(
+        self,
+        organization_id: uuid.UUID,
+        query_embedding: list[float],
+        *,
+        lead_id: uuid.UUID | None = None,
+        phone_e164: str | None = None,
+        category: str | None = None,
+        limit: int = 20,
+    ) -> list[tuple[LeadMemorySemantic, float]]:
+        conditions = self._semantic_scope_conditions(
+            organization_id,
+            lead_id=lead_id,
+            phone_e164=phone_e164,
+            category=category,
+        )
+        if conditions is None:
+            return []
+
+        distance_expr = LeadMemorySemantic.embedding.cosine_distance(query_embedding)
+        stmt = (
+            select(LeadMemorySemantic, (1.0 - distance_expr).label("similarity"))
+            .where(and_(*conditions), LeadMemorySemantic.embedding.is_not(None))
+            .order_by(distance_expr.asc())
+            .limit(limit)
+        )
+        rows = (await self._session.execute(stmt)).all()
+        return [(row[0], float(row[1] or 0.0)) for row in rows]
 
     async def delete_semantic_fact(
         self, organization_id: uuid.UUID, semantic_id: uuid.UUID
@@ -166,14 +223,7 @@ class MemoryRepository:
         limit: int = 10,
     ) -> Sequence[LeadMemoryEpisodic]:
         conditions = [LeadMemoryEpisodic.organization_id == organization_id]
-        if lead_id and phone_e164:
-            conditions.append(
-                or_(
-                    LeadMemoryEpisodic.lead_id == lead_id,
-                    LeadMemoryEpisodic.phone_e164 == phone_e164,
-                )
-            )
-        elif lead_id:
+        if lead_id:
             conditions.append(LeadMemoryEpisodic.lead_id == lead_id)
         elif phone_e164:
             conditions.append(LeadMemoryEpisodic.phone_e164 == phone_e164)

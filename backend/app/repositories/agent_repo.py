@@ -56,9 +56,7 @@ class AgentRepository:
             stmt = stmt.options(selectinload(Agent.active_version))
         return (await self._session.execute(stmt)).scalar_one_or_none()
 
-    async def get_agent_by_slug(
-        self, organization_id: uuid.UUID, slug: str
-    ) -> Agent | None:
+    async def get_agent_by_slug(self, organization_id: uuid.UUID, slug: str) -> Agent | None:
         stmt = select(Agent).where(
             Agent.organization_id == organization_id,
             Agent.slug == slug,

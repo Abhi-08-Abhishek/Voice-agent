@@ -2,22 +2,26 @@ from __future__ import annotations
 
 import json
 import uuid
-import httpx
-import structlog
 from datetime import UTC, datetime
 from typing import Any
 
+import httpx
+import structlog
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agent_core.constants import (
+    COMPOSIO_MCP_URL,
+    COMPOSIO_SETTINGS_URL,
+    COMPOSIO_V3_BASE,
+)
+from agent_core.mcp_helpers import is_composio_consumer_key, validate_composio_api_key
 from app.core.config import Settings
-from app.core.exceptions import NotFoundError, ValidationDomainError
+from app.core.exceptions import ValidationDomainError
 from app.core.security import SecretCipher
 from app.db.models.provider import ProviderConfiguration
 
 logger = structlog.get_logger(__name__)
-
-COMPOSIO_V3_BASE = "https://backend.composio.dev/api/v3"
 
 
 class ComposioService:
@@ -47,9 +51,7 @@ class ComposioService:
         except Exception:
             return ""
 
-    async def get_configuration(
-        self, organization_id: uuid.UUID
-    ) -> ProviderConfiguration | None:
+    async def get_configuration(self, organization_id: uuid.UUID) -> ProviderConfiguration | None:
         stmt = select(ProviderConfiguration).where(
             ProviderConfiguration.organization_id == organization_id,
             ProviderConfiguration.category == "composio",
@@ -66,42 +68,9 @@ class ComposioService:
         if not cleaned_key:
             raise ValidationDomainError("Composio API key cannot be empty")
 
-        # Validate key against Composio API
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            try:
-                if cleaned_key.startswith("ck_"):
-                    # Validate against Composio Connect MCP gateway
-                    resp = await client.post(
-                        "https://connect.composio.dev/mcp",
-                        headers={"x-consumer-api-key": cleaned_key, "Content-Type": "application/json"},
-                        json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "voice-agent", "version": "1.0"}}},
-                    )
-                    if resp.status_code == 401:
-                        err_txt = resp.text
-                        if "no matching Composio account" in err_txt or "rejected" in err_txt:
-                            raise ValidationDomainError(
-                                f"Composio Connect MCP rejected Consumer key ({cleaned_key[:5]}...{cleaned_key[-4:]}). "
-                                "Please verify your key from https://dashboard.composio.dev/~/connect/settings/sessions"
-                            )
-                else:
-                    # Validate against Composio v3 Developer API
-                    resp = await client.get(
-                        f"{COMPOSIO_V3_BASE}/auth_configs",
-                        headers={"x-api-key": cleaned_key},
-                        params={"limit": 1},
-                    )
-                    if resp.status_code == 401:
-                        err_msg = resp.json().get("error", {}).get("message", "Invalid API key")
-                        raise ValidationDomainError(
-                            f"Invalid Composio API key: {err_msg}. Composio project keys start with 'ak_' or 'oak_'. Copy your key from https://app.composio.dev/settings"
-                        )
-                    if resp.status_code >= 400:
-                        raise ValidationDomainError(
-                            f"Composio API verification returned HTTP {resp.status_code}: {resp.text}"
-                        )
-            except httpx.RequestError as exc:
-                logger.warning("composio.network_error", error=str(exc))
-                raise ValidationDomainError(f"Network error verifying Composio API key: {exc}") from exc
+        err_msg = await validate_composio_api_key(cleaned_key, timeout_sec=15.0)
+        if err_msg:
+            raise ValidationDomainError(err_msg)
 
         encrypted = self._cipher.encrypt_dict({"api_key": cleaned_key})
         now = datetime.now(UTC)
@@ -125,7 +94,10 @@ class ComposioService:
             self._session.add(config)
         else:
             existing.encrypted_credentials = encrypted
-            existing.credentials_hint_json = {"has_key": True, "masked_key": f"...{cleaned_key[-4:]}"}
+            existing.credentials_hint_json = {
+                "has_key": True,
+                "masked_key": f"...{cleaned_key[-4:]}",
+            }
             existing.is_active = True
             existing.updated_at = now
 
@@ -154,13 +126,13 @@ class ComposioService:
                 "connected_accounts": [],
             }
 
-        if api_key.startswith("ck_"):
+        if is_composio_consumer_key(api_key):
             # Real-time dynamic discovery via Composio MCP Gateway
             account_summaries: list[dict[str, Any]] = []
             async with httpx.AsyncClient(timeout=15.0) as client:
                 try:
                     resp = await client.post(
-                        "https://connect.composio.dev/mcp",
+                        COMPOSIO_MCP_URL,
                         headers={
                             "x-consumer-api-key": api_key,
                             "Content-Type": "application/json",
@@ -174,6 +146,7 @@ class ComposioService:
                                 "name": "COMPOSIO_MANAGE_CONNECTIONS",
                                 "arguments": {
                                     "toolkits": [
+                                        {"name": "gmail", "action": "list"},
                                         {"name": "googlecalendar", "action": "list"},
                                         {"name": "googledrive", "action": "list"},
                                         {"name": "googlesheets", "action": "list"},
@@ -198,14 +171,19 @@ class ComposioService:
                                     for app, info in results.items():
                                         accounts = info.get("accounts", [])
                                         is_active = any(
-                                            str(acc.get("status", "")).upper() in ("ACTIVE", "CONNECTED")
+                                            str(acc.get("status", "")).upper()
+                                            in ("ACTIVE", "CONNECTED")
                                             for acc in accounts
                                         )
                                         account_summaries.append(
                                             {
-                                                "id": accounts[0].get("id") if accounts else f"pending-{app}",
+                                                "id": accounts[0].get("id")
+                                                if accounts
+                                                else f"pending-{app}",
                                                 "app_name": app.lower(),
-                                                "status": "ACTIVE" if is_active else "NOT_CONNECTED",
+                                                "status": "ACTIVE"
+                                                if is_active
+                                                else "NOT_CONNECTED",
                                             }
                                         )
                                 except Exception:
@@ -213,7 +191,11 @@ class ComposioService:
 
                     masked_val = (cfg.credentials_hint_json or {}).get("masked_key")
                     if not masked_val and api_key:
-                        masked_val = f"ck_...{api_key[-4:]}" if api_key.startswith("ck_") else f"...{api_key[-4:]}"
+                        masked_val = (
+                            f"ck_...{api_key[-4:]}"
+                            if api_key.startswith("ck_")
+                            else f"...{api_key[-4:]}"
+                        )
 
                     return {
                         "is_configured": True,
@@ -240,7 +222,9 @@ class ComposioService:
                     return {
                         "is_configured": True,
                         "masked_key": cfg.credentials_hint_json.get("masked_key"),
-                        "error": "Invalid Composio API key. Keys start with 'ak_'. Update at /settings.",
+                        "error": (
+                            "Invalid Composio API key. Keys start with 'ak_'. Update at /settings."
+                        ),
                         "connected_accounts": [],
                     }
                 if resp.status_code >= 400:
@@ -292,16 +276,18 @@ class ComposioService:
 
         api_key = self._decrypt_key(cfg.encrypted_credentials)
         if not api_key:
-            raise ValidationDomainError("Composio API key is empty or corrupted. Please re-enter it.")
+            raise ValidationDomainError(
+                "Composio API key is empty or corrupted. Please re-enter it."
+            )
 
         clean_app = app_name.strip().lower()
 
-        if api_key.startswith("ck_"):
+        if is_composio_consumer_key(api_key):
             # Dynamically request live OAuth connection link from Composio MCP server
             async with httpx.AsyncClient(timeout=15.0) as client:
                 try:
                     resp = await client.post(
-                        "https://connect.composio.dev/mcp",
+                        COMPOSIO_MCP_URL,
                         headers={
                             "x-consumer-api-key": api_key,
                             "Content-Type": "application/json",
@@ -313,9 +299,7 @@ class ComposioService:
                             "method": "tools/call",
                             "params": {
                                 "name": "COMPOSIO_MANAGE_CONNECTIONS",
-                                "arguments": {
-                                    "toolkits": [{"name": clean_app, "action": "add"}]
-                                },
+                                "arguments": {"toolkits": [{"name": clean_app, "action": "add"}]},
                             },
                         },
                     )
@@ -339,19 +323,18 @@ class ComposioService:
                                     return {
                                         "app_name": clean_app,
                                         "redirect_url": redirect_url_val,
-                                        "connected_account_id": f"mcp_{clean_app}",
+                                        "connected_account_id": inner.get("data", {})
+                                        .get("results", {})
+                                        .get(clean_app, {})
+                                        .get("connected_account_id"),
                                         "connection_status": "INITIATED",
                                     }
                 except Exception as exc:
                     logger.warning("composio.mcp_add_failed", error=str(exc))
 
-            # Fallback to direct dashboard connect if MCP link generation times out
-            return {
-                "app_name": clean_app,
-                "redirect_url": "https://dashboard.composio.dev/~/connect",
-                "connected_account_id": "mcp_gateway",
-                "connection_status": "REDIRECT_DASHBOARD",
-            }
+            raise ValidationDomainError(
+                "Composio did not return an OAuth connection URL; try again"
+            )
 
         async with httpx.AsyncClient(timeout=15.0) as client:
             headers = {"x-api-key": api_key}
@@ -368,7 +351,8 @@ class ComposioService:
 
             if auth_resp.status_code == 401:
                 raise ValidationDomainError(
-                    "Invalid Composio API key. Composio keys start with 'ak_' or 'oak_'. Please copy your key from https://app.composio.dev/settings"
+                    "Invalid Composio API key. Composio keys start with 'ak_' or 'oak_'. "
+                    f"Please copy your key from {COMPOSIO_SETTINGS_URL}"
                 )
             if auth_resp.status_code != 200:
                 raise ValidationDomainError(
@@ -387,7 +371,11 @@ class ComposioService:
                     headers=headers,
                     params={"toolkit_slug": clean_app, "limit": 10},
                 )
-                fb_items = fallback_resp.json().get("items", []) if fallback_resp.status_code == 200 else []
+                fb_items = (
+                    fallback_resp.json().get("items", [])
+                    if fallback_resp.status_code == 200
+                    else []
+                )
                 if fb_items:
                     auth_config_id = fb_items[0].get("id")
 
@@ -412,16 +400,16 @@ class ComposioService:
 
             if link_resp.status_code not in (200, 201):
                 raise ValidationDomainError(
-                    f"Composio failed to create auth link (HTTP {link_resp.status_code}): {link_resp.text}"
+                    f"Composio failed to create auth link (HTTP {link_resp.status_code}): "
+                    f"{link_resp.text}"
                 )
 
             link_data = link_resp.json()
             redirect = link_data.get("redirect_url")
-            link_token = link_data.get("link_token")
 
             return {
                 "app_name": app_name.lower(),
                 "redirect_url": redirect,
-                "connected_account_id": link_token,
+                "connected_account_id": link_data.get("connected_account_id"),
                 "connection_status": "INITIATED",
             }

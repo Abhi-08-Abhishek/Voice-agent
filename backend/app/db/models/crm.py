@@ -17,6 +17,7 @@ class Lead(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     __table_args__ = (
         Index("ix_leads_org_phone", "organization_id", "phone_e164"),
         Index("ix_leads_org_status", "organization_id", "status"),
+        Index("ix_leads_assigned_agent", "organization_id", "assigned_agent_id"),
     )
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
@@ -43,18 +44,14 @@ class Lead(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         nullable=True,
         index=True,
     )
-    deleted_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class ConsentRecord(Base, UUIDPrimaryKeyMixin):
     """Explicit calling/recording consent record for regulatory auditability."""
 
     __tablename__ = "consent_records"
-    __table_args__ = (
-        Index("ix_consent_org_phone", "organization_id", "phone_e164"),
-    )
+    __table_args__ = (Index("ix_consent_org_phone", "organization_id", "phone_e164"),)
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
@@ -107,9 +104,7 @@ class Campaign(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     """Outbound voice campaign orchestration configuration."""
 
     __tablename__ = "campaigns"
-    __table_args__ = (
-        Index("ix_campaigns_org_status", "organization_id", "status"),
-    )
+    __table_args__ = (Index("ix_campaigns_org_status", "organization_id", "status"),)
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
@@ -188,9 +183,7 @@ class CampaignLead(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     )
     state: Mapped[str] = mapped_column(String(32), default="pending", nullable=False)
     attempt_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    next_attempt_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_call_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("call_sessions.id", ondelete="SET NULL", use_alter=True),
@@ -202,9 +195,7 @@ class CallbackSchedule(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     """Customer-requested callback or follow-up appointment."""
 
     __tablename__ = "callback_schedules"
-    __table_args__ = (
-        Index("ix_callbacks_org_due", "organization_id", "status", "scheduled_for"),
-    )
+    __table_args__ = (Index("ix_callbacks_org_due", "organization_id", "status", "scheduled_for"),)
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),

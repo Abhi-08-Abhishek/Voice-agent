@@ -35,6 +35,7 @@ class AnalyticsOverviewOut(BaseModel):
     # Strict cost separation: provider-reported actual vs rate-card estimated
     actual_measured_cost_usd: float
     estimated_cost_usd: float
+    calls_without_cost: int = 0
     combined_cost_usd: float
     # Operational counts
     active_campaigns: int
@@ -102,3 +103,47 @@ class ProviderAnalyticsItem(BaseModel):
 
 class AnalyticsProvidersOut(BaseModel):
     items: list[ProviderAnalyticsItem] = Field(default_factory=list)
+
+
+class AnalyticsQAVersionItem(BaseModel):
+    agent_id: uuid.UUID
+    agent_name: str
+    agent_version_id: uuid.UUID
+    version_number: int
+    evaluated_calls: int
+    avg_overall_score: float | None = None
+    avg_compliance_score: float | None = None
+    avg_grounding_score: float | None = None
+    avg_objection_score: float | None = None
+    avg_closing_score: float | None = None
+    compliance_pass_rate: float | None = None
+
+
+class AnalyticsQACallItem(BaseModel):
+    call_session_id: uuid.UUID
+    agent_id: uuid.UUID
+    agent_name: str
+    agent_version_id: uuid.UUID
+    version_number: int
+    direction: str
+    overall_score: int
+    compliance_score: int | None = None
+    grounding_score: int | None = None
+    objection_score: int | None = None
+    closing_score: int | None = None
+    sentiment: str | None = None
+    flagged_issues: list[str] = Field(default_factory=list)
+    summary: str | None = None
+    evaluated_at: str
+
+
+class AnalyticsQAOut(BaseModel):
+    evaluated_calls: int
+    avg_overall_score: float | None = None
+    avg_compliance_score: float | None = None
+    avg_grounding_score: float | None = None
+    avg_objection_score: float | None = None
+    avg_closing_score: float | None = None
+    compliance_pass_rate: float | None = None
+    versions: list[AnalyticsQAVersionItem] = Field(default_factory=list)
+    calls: list[AnalyticsQACallItem] = Field(default_factory=list)

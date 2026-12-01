@@ -3,18 +3,23 @@ from __future__ import annotations
 import uuid
 
 from fastapi import APIRouter, Depends, Query, status
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, require_roles
 from app.db.models.identity import User
+from app.db.models.knowledge import FaqCacheEntry
 from app.db.session import get_db_session
 from app.schemas.agent import (
     AgentCreate,
+    AgentDefaultsOut,
     AgentDetailOut,
     AgentOut,
     AgentStatus,
     AgentUpdate,
     AgentVersionOut,
+    AgentWidgetOut,
+    AgentWidgetUpdate,
 )
 from app.schemas.common import MessageResponse, PaginatedResponse, PaginationMeta
 from app.services.agent_service import AgentService
@@ -42,9 +47,7 @@ async def list_agents(
     )
     return PaginatedResponse(
         items=[AgentOut.model_validate(item) for item in items],
-        meta=PaginationMeta(
-            page=page, page_size=page_size, total=total, total_pages=total_pages
-        ),
+        meta=PaginationMeta(page=page, page_size=page_size, total=total, total_pages=total_pages),
     )
 
 
@@ -62,6 +65,19 @@ async def create_agent(
         payload=payload,
     )
     return AgentDetailOut.model_validate(agent)
+
+
+@router.get("/defaults", response_model=AgentDefaultsOut)
+async def get_agent_defaults(
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> AgentDefaultsOut:
+    """Return canonical default agent models, timeouts, workflow stages, and guardrails."""
+    from app.repositories.call_repo import CallRepository
+
+    return AgentDefaultsOut(
+        timezone=await CallRepository(session).get_timezone(current_user.organization_id)
+    )
 
 
 @router.get("/{agent_id}", response_model=AgentDetailOut)
@@ -157,3 +173,104 @@ async def delete_agent_version(
     )
     return MessageResponse(message=f"Version v{version.version_number} deleted successfully")
 
+
+@router.get("/{agent_id}/widget", response_model=AgentWidgetOut)
+async def get_agent_widget(
+    agent_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> AgentWidgetOut:
+    """Get website embed widget configuration and public widget key."""
+    service = AgentService(session)
+    return await service.get_widget_settings(current_user.organization_id, agent_id)
+
+
+@router.put("/{agent_id}/widget", response_model=AgentWidgetOut)
+async def update_agent_widget(
+    agent_id: uuid.UUID,
+    payload: AgentWidgetUpdate,
+    current_user: User = Depends(require_roles("owner", "admin", "operator")),
+    session: AsyncSession = Depends(get_db_session),
+) -> AgentWidgetOut:
+    """Enable/disable website embed widget and save branding/domain allowlist."""
+    service = AgentService(session)
+    return await service.update_widget_settings(
+        organization_id=current_user.organization_id,
+        actor_user_id=current_user.id,
+        agent_id=agent_id,
+        payload=payload,
+    )
+
+
+@router.post("/{agent_id}/widget/rotate-key", response_model=AgentWidgetOut)
+async def rotate_agent_widget_key(
+    agent_id: uuid.UUID,
+    current_user: User = Depends(require_roles("owner", "admin", "operator")),
+    session: AsyncSession = Depends(get_db_session),
+) -> AgentWidgetOut:
+    """Generate a fresh public widget token, invalidating the old embed snippet."""
+    service = AgentService(session)
+    return await service.rotate_widget_key(
+        organization_id=current_user.organization_id,
+        actor_user_id=current_user.id,
+        agent_id=agent_id,
+    )
+
+
+@router.get("/{agent_id}/faq-cache", response_model=list[dict[str, object]])
+async def list_agent_faq_cache(
+    agent_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> list[dict[str, object]]:
+    """List active-version semantic FAQ cache entries for this agent."""
+    agent = await AgentService(session).get_agent(current_user.organization_id, agent_id)
+    if not agent.active_version_id:
+        return []
+    rows = (
+        (
+            await session.execute(
+                select(FaqCacheEntry)
+                .where(
+                    FaqCacheEntry.organization_id == current_user.organization_id,
+                    FaqCacheEntry.agent_version_id == agent.active_version_id,
+                )
+                .order_by(FaqCacheEntry.hit_count.desc(), FaqCacheEntry.updated_at.desc())
+                .limit(100)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return [
+        {
+            "id": str(r.id),
+            "agent_version_id": str(r.agent_version_id),
+            "canonical_question": r.canonical_question,
+            "answer_text": r.answer_text,
+            "hit_count": r.hit_count,
+            "last_hit_at": r.last_hit_at.isoformat() if r.last_hit_at else None,
+            "created_at": r.created_at.isoformat(),
+        }
+        for r in rows
+    ]
+
+
+@router.delete("/{agent_id}/faq-cache", response_model=MessageResponse)
+async def clear_agent_faq_cache(
+    agent_id: uuid.UUID,
+    current_user: User = Depends(require_roles("owner", "admin", "operator")),
+    session: AsyncSession = Depends(get_db_session),
+) -> MessageResponse:
+    """Purge semantic FAQ cache entries for an agent's active version."""
+    agent = await AgentService(session).get_agent(current_user.organization_id, agent_id)
+    if not agent.active_version_id:
+        return MessageResponse(message="No active version FAQ entries to clear")
+    res = await session.execute(
+        delete(FaqCacheEntry).where(
+            FaqCacheEntry.organization_id == current_user.organization_id,
+            FaqCacheEntry.agent_version_id == agent.active_version_id,
+        )
+    )
+    await session.commit()
+    return MessageResponse(message=f"Cleared {res.rowcount or 0} semantic FAQ cache entries")

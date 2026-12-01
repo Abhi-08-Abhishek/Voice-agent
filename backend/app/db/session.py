@@ -16,12 +16,13 @@ def create_engine(database_url: str | None = None, *, echo: bool = False) -> Asy
     """Build an async SQLAlchemy engine."""
     settings = get_settings()
     url = database_url or settings.database_url
-    kwargs: dict[str, object] = {"echo": echo or settings.database_echo}
-    if not url.startswith("sqlite"):
-        kwargs["pool_pre_ping"] = True
-        kwargs["pool_size"] = 10
-        kwargs["max_overflow"] = 20
-    return create_async_engine(url, **kwargs)
+    return create_async_engine(
+        url,
+        echo=echo or settings.database_echo,
+        pool_pre_ping=True,
+        pool_size=10,
+        max_overflow=20,
+    )
 
 
 _engine: AsyncEngine | None = None

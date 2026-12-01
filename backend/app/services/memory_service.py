@@ -1,28 +1,37 @@
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, date, datetime
-from typing import Any, Sequence
+from collections.abc import Sequence
+from datetime import date
+from typing import Any
 
 import structlog
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import Settings, get_settings
+from app.core.security import SecretCipher
 from app.db.models.memory import (
     LeadMemoryDeal,
     LeadMemoryEpisodic,
     LeadMemoryProfile,
     LeadMemorySemantic,
 )
+from app.db.models.provider import ProviderConfiguration
 from app.repositories.lead_repo import LeadRepository
 from app.repositories.memory_repo import MemoryRepository
-from app.services.knowledge_ingestion import cosine_similarity, lexical_similarity
+from app.services.knowledge_ingestion import (
+    cosine_similarity,
+    generate_embeddings,
+    lexical_similarity,
+)
 
 logger = structlog.get_logger(__name__)
 
 
 class MemoryService:
     """Enterprise 4-Tier Persistent Conversational Memory Service.
-    
+
     Tiers:
       1. Profile: Stable preferences, communication constraints, identity facts.
       2. Semantic: Long-term learned knowledge and facts with hybrid vector search.
@@ -30,10 +39,38 @@ class MemoryService:
       4. Deal: Commercial deal posture, qualification progress, blockers.
     """
 
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(self, session: AsyncSession, settings: Settings | None = None) -> None:
         self._session = session
+        self._settings = settings or get_settings()
         self._repo = MemoryRepository(session)
         self._lead_repo = LeadRepository(session)
+        self._cipher = SecretCipher(self._settings.encryption_key)
+
+    async def _resolve_embedding_api_key(self, organization_id: uuid.UUID) -> str:
+        stmt = (
+            select(ProviderConfiguration)
+            .where(
+                ProviderConfiguration.organization_id == organization_id,
+                ProviderConfiguration.category == "llm",
+                ProviderConfiguration.provider_key == "openai",
+                ProviderConfiguration.is_active.is_(True),
+            )
+            .order_by(ProviderConfiguration.is_default.desc())
+        )
+        provider = (await self._session.execute(stmt)).scalars().first()
+        if provider:
+            creds = self._cipher.decrypt_dict(provider.encrypted_credentials)
+            return str(creds.get("api_key") or "").strip()
+        return ""
+
+    async def _embed_texts(
+        self, organization_id: uuid.UUID, texts: list[str]
+    ) -> list[float] | None:
+        if not texts:
+            return None
+        api_key = await self._resolve_embedding_api_key(organization_id)
+        vectors = await generate_embeddings(texts, api_key=api_key)
+        return vectors[0]
 
     # -------------------------------------------------------------------------
     # Helper: Resolve Lead and Phone
@@ -44,11 +81,14 @@ class MemoryService:
         lead_id: uuid.UUID | None = None,
         phone_e164: str | None = None,
     ) -> tuple[uuid.UUID | None, str | None]:
-        if lead_id and not phone_e164:
+        if lead_id:
             lead = await self._lead_repo.get_lead(organization_id, lead_id)
-            if lead:
-                phone_e164 = lead.phone_e164
-        elif phone_e164 and not lead_id:
+            if not lead:
+                raise ValueError("Lead is unavailable or erased")
+            if phone_e164 and phone_e164 != lead.phone_e164:
+                raise ValueError("Lead and phone identify different callers")
+            phone_e164 = lead.phone_e164
+        elif phone_e164:
             lead = await self._lead_repo.get_lead_by_phone(organization_id, phone_e164)
             if lead:
                 lead_id = lead.id
@@ -111,9 +151,7 @@ class MemoryService:
             organization_id, lead_id=lead_id, phone_e164=phone_e164
         )
 
-    async def delete_profile_fact(
-        self, organization_id: uuid.UUID, profile_id: uuid.UUID
-    ) -> bool:
+    async def delete_profile_fact(self, organization_id: uuid.UUID, profile_id: uuid.UUID) -> bool:
         deleted = await self._repo.delete_profile_fact(organization_id, profile_id)
         if deleted:
             await self._session.flush()
@@ -135,14 +173,20 @@ class MemoryService:
         source_call_session_id: uuid.UUID | None = None,
     ) -> LeadMemorySemantic:
         lead_id, phone_e164 = await self._resolve_identifiers(organization_id, lead_id, phone_e164)
+        clean_content = content.strip()
+        resolved_embedding = (
+            embedding
+            if embedding is not None
+            else await self._embed_texts(organization_id, [clean_content])
+        )
 
         fact = LeadMemorySemantic(
             id=uuid.uuid4(),
             organization_id=organization_id,
             lead_id=lead_id,
             phone_e164=phone_e164,
-            content=content.strip(),
-            embedding_json=embedding,
+            content=clean_content,
+            embedding=resolved_embedding,
             category=category,
             confidence=confidence,
             source_call_session_id=source_call_session_id,
@@ -164,35 +208,62 @@ class MemoryService:
         category: str | None = None,
     ) -> list[dict[str, Any]]:
         lead_id, phone_e164 = await self._resolve_identifiers(organization_id, lead_id, phone_e164)
+        if not lead_id and not phone_e164:
+            return []
+
+        embedded_count = await self._repo.count_embedded_semantic_facts(
+            organization_id, lead_id=lead_id, phone_e164=phone_e164, category=category
+        )
+        if query_embedding is None and embedded_count > 0:
+            query_embedding = await self._embed_texts(organization_id, [query])
+
+        is_postgres = (
+            self._session.bind is not None and self._session.bind.dialect.name == "postgresql"
+        )
+        scored_by_id: dict[uuid.UUID, tuple[LeadMemorySemantic, float]] = {}
+
+        if is_postgres and query_embedding is not None:
+            pg_candidates = await self._repo.fetch_pgvector_semantic_candidates(
+                organization_id,
+                query_embedding,
+                lead_id=lead_id,
+                phone_e164=phone_e164,
+                category=category,
+                limit=max(limit * 4, 20),
+            )
+            for fact, sim_score in pg_candidates:
+                lex_score = lexical_similarity(query, fact.content)
+                blended = 0.60 * max(0.0, sim_score) + 0.40 * lex_score
+                scored_by_id[fact.id] = (fact, blended)
+
+        # Also score lexical candidates (or all rows on SQLite) so unembedded facts are recalled
         facts = await self._repo.list_semantic_facts(
             organization_id, lead_id=lead_id, phone_e164=phone_e164, category=category
         )
-        if not facts:
-            return []
-
-        scored: list[dict[str, Any]] = []
         for fact in facts:
-            vec_score = 0.0
-            if query_embedding and fact.embedding_json:
-                vec_score = cosine_similarity(query_embedding, fact.embedding_json)
-
             lex_score = lexical_similarity(query, fact.content)
-            # Blended hybrid relevance: 60% semantic vector + 40% lexical overlap
-            final_score = (vec_score * 0.60 + lex_score * 0.40) if query_embedding else lex_score
+            if query_embedding is not None and isinstance(fact.embedding, list):
+                vec_score = cosine_similarity(query_embedding, list(map(float, fact.embedding)))
+                final_score = vec_score * 0.60 + lex_score * 0.40
+            else:
+                final_score = lex_score
 
-            scored.append(
-                {
-                    "id": str(fact.id),
-                    "content": fact.content,
-                    "category": fact.category,
-                    "confidence": fact.confidence,
-                    "score": round(final_score, 4),
-                    "created_at": fact.created_at.isoformat() if fact.created_at else None,
-                }
-            )
+            prev = scored_by_id.get(fact.id)
+            if prev is None or final_score > prev[1]:
+                scored_by_id[fact.id] = (fact, final_score)
 
-        scored.sort(key=lambda s: s["score"], reverse=True)
-        return scored[:limit]
+        ranked = sorted(scored_by_id.values(), key=lambda pair: pair[1], reverse=True)
+        return [
+            {
+                "id": str(fact.id),
+                "content": fact.content,
+                "category": fact.category,
+                "confidence": fact.confidence,
+                "score": round(score, 4),
+                "created_at": fact.created_at.isoformat() if fact.created_at else None,
+            }
+            for fact, score in ranked[:limit]
+        ]
 
     async def list_semantic_facts(
         self,
@@ -403,5 +474,6 @@ class MemoryService:
         return (
             "### PERSISTENT CALLER MEMORY (Context from previous interactions):\n"
             + "\n".join(sections)
-            + "\n\nUse this memory naturally without sounding robotic. Do not re-ask questions they already answered."
+            + "\n\nUse this memory naturally without sounding robotic. Do not re-ask questions "
+            "they already answered."
         )

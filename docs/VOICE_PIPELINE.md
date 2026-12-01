@@ -1,40 +1,33 @@
-# Real-Time Voice Pipeline Design
+# Voice pipeline
 
-## 1. Two Supported Engine Modes
+`voice_worker.main` handles each LiveKit room dispatch. It loads the reserved call and its saved agent version, resolves the selected provider credentials, creates the shared knowledge retriever and external tool bridge, and starts an `AgentSession`.
 
-Each `AgentVersion` declares an `engine_mode`:
+## Audio modes
 
-1. **`cascaded` (Default for Sales Workflows):** `Audio In → Noise Suppression → VAD + Turn Detector → Streaming STT → LLM + Tools → Streaming TTS → Audio Out`
-   - Best for deterministic sales stage progression, strict tool schemas, predictable per-minute cost, and language-specialized Indian models.
-2. **`realtime_multimodal` (Optional High-Prosody Mode):** `Audio In → LiveKit AgentSession → OpenAI Realtime / Gemini Live → Audio Out`
-   - Evaluated via benchmark for ultra-low latency and natural intonation; shares the same tool registry and session persistence hooks.
+In cascaded mode, Silero VAD detects speech, the selected STT adapter transcribes it, the selected LLM produces a response, and the selected TTS adapter streams audio. Turn handling uses VAD. The removed semantic turn detector plugin is not part of the runtime.
 
-## 2. Language & Provider Matrix (Verified Stack)
+Realtime mode uses the explicitly selected OpenAI or Google realtime model. Its provider configuration must also supply `chat_model` for text chat and post-call processing. Provider construction validates supported options rather than quietly ignoring unknown settings. Google Cloud TTS uses service-account credentials; an AI Studio API key is not a replacement.
 
-| Role | English | Hindi / Hinglish (Code-Mixed) | Notes |
-| :--- | :--- | :--- | :--- |
-| **Primary Streaming STT** | Deepgram `nova-3` | Sarvam AI `saaras` (or Deepgram `nova-3`) | WebSocket streaming emits partial transcripts for turn detection. |
-| **Batch / QA Fallback STT** | Groq `whisper-large-v3-turbo` | Groq `whisper-large-v3-turbo` | Request-based REST (not continuous streaming); used for post-call QA or non-realtime transcription. |
-| **Primary Streaming TTS** | Cartesia Sonic / ElevenLabs | Sarvam AI `bulbul` / Cartesia Sonic / ElevenLabs | Low TTFA streaming audio chunks cancellable on barge-in. |
-| **Optional English TTS** | Groq `canopylabs/orpheus-v1-english` | **Not Supported** | Groq deprecated `playai-tts`; Orpheus v1 supports EN & Saudi AR only (200-char input cap). |
-| **Turn Detection & VAD** | `silero.VAD` + `MultilingualModel` | `silero.VAD` + `MultilingualModel` | Semantic turn prediction prevents cutting off thinking pauses. |
-| **Noise Filtering** | `BVCTelephony` (SIP) / `BVC` (WebRTC) | `BVCTelephony` (SIP) / `BVC` (WebRTC) | Removes background voices on noisy mobile calls (LiveKit Cloud or licensed denoiser). |
+Model, voice, language, and supported provider options come from the saved configuration. Missing or mismatched provider IDs fail with a configuration error. No alternate provider or default voice is substituted after failure.
 
-## 3. Turn Lifecycle & Barge-In Handling
+## Conversation behavior
 
-1. **Incoming Audio:** Telephony 8kHz/16kHz PCM flows through LiveKit SIP into `AgentSession`.
-2. **Speech & Turn End:** Silero VAD detects voice activity; streaming STT emits incremental transcripts; `MultilingualModel` predicts end-of-turn probability so short thinking pauses (*"Ek second..."*) do not trigger premature responses.
-3. **LLM + Sales State + Tools:**
-   - Sales state machine tracks stage (`INTRODUCTION → DISCOVERY → QUALIFICATION → PRODUCT_DISCUSSION → OBJECTION_HANDLING → INTEREST_CONFIRMATION → APPOINTMENT → HUMAN_HANDOFF → CLOSING → COMPLETED`).
-   - Fast tools (e.g., `search_knowledge_base` <150ms, `check_calendar_slot`) execute synchronously with a brief conversational filler if >350ms.
-   - Slow writes (`append_google_sheet`, `send_gmail_followup`, `create_crm_note`) enqueue onto ARQ non-blocking.
-4. **Streaming TTS & Interruption:** LLM tokens stream sentence-by-sentence into TTS; audio frames publish immediately to the LiveKit room. If the user speaks during playback, `AgentSession` aborts TTS generation, clears buffered audio frames, marks the truncated assistant segment in transcript state, and switches back to listening.
+The shared `agent_core.workflow` validates enabled stages and required earlier steps. Qualification answers must match configured fields and types. The completion score measures required fields answered; it does not invent lead quality points.
 
-## 4. Measured Latency & Observability Targets
+Knowledge queries use the same `KnowledgeService` as chat, including saved source links, confidence thresholds, vector retrieval, and optional graph retrieval. FAQ cache entries are scoped to an agent version and invalidated when source content changes. Cache misses proceed to normal retrieval.
 
-- **Targets (Cascaded Streaming Pipeline):**
-  - `p50` end-of-user-turn → first audible audio byte: **< 1.0 s**
-  - `p95` end-of-user-turn → first audible audio byte: **< 1.8 s**
-- **Telemetry (OpenTelemetry → Langfuse):**
-  - Every turn emits `stt_ms`, `rag_ms`, `llm_ttft_ms`, `tts_ttfa_ms`, `tool_ms`, `barge_in_cancel_ms`, and `turn_e2e_ms`.
-  - Every session records actual provider usage units (`stt_audio_seconds`, `llm_input_tokens`, `llm_output_tokens`, `tts_characters`, `sip_billable_seconds`) into `call_usage_metrics`—never hardcoding estimated costs as actuals.
+Chat-to-voice history is scoped to the same widget visitor, bounded, and wrapped as untrusted data. Claimed visitor contact information does not unlock customer memory.
+
+External MCP and Composio actions go through the shared permission registry. Approval, argument validation, timeout, and idempotency rules apply in both chat and voice. The agent receives the recorded result and must not promise pending or unknown actions have completed.
+
+Booking confirms a persisted internal appointment ID. Calendar availability is checked only through configured external tools; an internal appointment does not establish an external booking. Handoff distinguishes request, transfer acceptance, and failure. A configured voicemail message may be spoken; it does not imply an email was sent.
+
+## Persistence and shutdown
+
+Transcript writes lock the call to assign distinct sequence numbers. Opt-out, booking, and transfer persistence is awaited before reporting success. Late writes to erased or expired calls are rejected.
+
+Shutdown waits for pending transcript work, finalizes actual outcomes and usage, then queues memory consolidation and QA through ARQ. Heavy extraction no longer runs after every chat turn. Anonymous sessions cannot consolidate verified customer memory.
+
+Usage counters and latency come from runtime events. Provider cost remains unavailable until actual billing data exists; no hardcoded pricing rate fills it in. Recording storage and egress run separately from conversation persistence.
+
+Local checks cover state transitions, provider argument forwarding, tool policy, persistence, and failure behavior. Real speech quality, turn latency under load, and carrier transfers need an end-to-end run with configured providers and a designated recipient.

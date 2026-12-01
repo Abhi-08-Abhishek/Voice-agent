@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import uuid
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
@@ -51,6 +52,8 @@ class AuthService:
             org.dlt_entity_id = payload.dlt_entity_id.strip() or None
         if payload.default_timezone is not None:
             org.default_timezone = payload.default_timezone.strip()
+        if payload.compliance_settings_json is not None:
+            org.compliance_settings_json = payload.compliance_settings_json
         if payload.data_retention_days is not None:
             org.data_retention_days = payload.data_retention_days
 

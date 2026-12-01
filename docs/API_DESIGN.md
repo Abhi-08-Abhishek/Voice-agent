@@ -1,55 +1,32 @@
-# API Design (`/api/v1`)
+# API contracts
 
-All endpoints return consistent JSON errors (`{"error": {"code": "...", "message": "...", "details": ...}}`), enforce JWT bearer authentication (except `/health`, `/auth/login`, `/auth/register`, `/auth/refresh`, and signature-verified webhooks), and scope data strictly to `current_user.organization_id`.
+The running application's OpenAPI document at `/openapi.json` and Swagger UI at `/docs` describe the exact request and response schemas. The default route prefix is `/api/v1` and can be set with `API_V1_PREFIX`.
 
-## Phase 1 Endpoints (Implemented Now)
+Dashboard endpoints require a valid Clerk bearer token and an active tenant user. Mutations enforce their role requirements. First login provisions a fresh organization from the verified Clerk primary email; it cannot claim an existing unlinked account or orphan organization.
 
-### Health & Auth
-- `GET /api/v1/health` — Service & DB readiness check.
-- `POST /api/v1/auth/register` — Creates Organization + initial `owner` user; returns access/refresh JWTs.
-- `POST /api/v1/auth/login` — Authenticates email/password; returns access/refresh JWTs.
-- `POST /api/v1/auth/refresh` — Issues fresh access token from valid refresh token.
-- `GET /api/v1/auth/me` — Returns current user & organization profile.
+## Main route groups
 
-### Provider Configurations & Twilio SIP Trunks
-- `GET /api/v1/providers` — List org provider configurations (credentials masked).
-- `POST /api/v1/providers` — Create encrypted provider configuration (STT/TTS/LLM/Realtime/MCP/CRM).
-- `PATCH /api/v1/providers/{id}` — Update config or rotate encrypted credentials.
-- `DELETE /api/v1/providers/{id}` — Deactivate/delete provider config.
-- `GET /api/v1/telephony/trunks` — List Twilio/SIP trunks (auth masked).
-- `POST /api/v1/telephony/trunks` — Register Twilio Elastic SIP / BYOC trunk.
-- `PATCH /api/v1/telephony/trunks/{id}` — Update trunk CPS/concurrency/caller ID config.
-- `DELETE /api/v1/telephony/trunks/{id}` — Delete trunk.
+| Group | Responsibility |
+| --- | --- |
+| `/auth/me`, `/auth/organization` | Current account and workspace settings |
+| `/agents` | Agent versions, knowledge links, widget settings, tool permissions |
+| `/providers` | Encrypted provider configurations and real connection tests |
+| `/telephony` | Trunks, outbound calls, transfers, SIP synchronization |
+| `/calls`, `/ws` | Call history, transcripts, live controls and events |
+| `/campaigns` | Campaign lifecycle, enrollment and dispatch |
+| `/leads`, `/memory`, `/calls/appointments` | Contact data, consent, suppression, memory and appointments |
+| `/knowledge` | Documents, indexing and retrieval |
+| `/tool-executions/pending` | Pending operator approval queue |
+| `/tool-executions/{id}/decision` | Approve and execute stored arguments, or reject |
+| `/public/widget/{key}` | Public widget configuration and visitor-scoped sessions |
+| `/webhooks` | Signature-verified carrier and LiveKit lifecycle events |
 
-### Voice Agents & Versioning
-- `GET /api/v1/agents` — Paginated list of org agents (`status`, `search`).
-- `POST /api/v1/agents` — Create agent + initial `agent_version` (v1).
-- `GET /api/v1/agents/{id}` — Get agent with active version config.
-- `PATCH /api/v1/agents/{id}` — Update metadata or publish a new immutable `agent_version`.
-- `DELETE /api/v1/agents/{id}` — Soft-delete agent.
-- `GET /api/v1/agents/{id}/versions` — List immutable configuration versions.
-- `POST /api/v1/agents/{id}/publish/{version_id}` — Promote a specific version as active.
+Widget session, chat, voice, and end requests enforce visitor token ownership and configured quotas. A widget key alone does not authorize access to another visitor's conversation. Widget frame permissions use CSP on the embedding page.
 
-## Phase 2–5 Planned Endpoints
+Provider tests return `ok`, `verification`, a nullable `latency_ms`, and a message. Unsupported verification is unverified. Failed authentication is not reported as a successful configuration test.
 
-### WebRTC Sandbox & Live Calls
-- `POST /api/v1/sandbox/session` — Issue LiveKit room + WebRTC participant token for testing an agent.
-- `WS /api/v1/ws/calls/live` — Real-time stream of active calls, live transcript segments, and stage transitions.
-- `GET /api/v1/calls` & `GET /api/v1/calls/{id}` — Paginated calls & full call detail.
-- `GET /api/v1/calls/{id}/transcript` & `GET /api/v1/calls/{id}/recording` — Transcript + signed recording URL.
-- `POST /api/v1/calls/{id}/transfer` — Trigger Cold/Warm SIP transfer or operator room join.
-- `POST /api/v1/calls/{id}/terminate` — Gracefully end active session.
+Tool execution status can be pending, approved, running, success, failed, blocked, rejected, expired, redacted, or unknown. Unknown is not safe to retry automatically. Approval applies to the stored action and exact arguments; policy and provider state are rechecked before execution.
 
-### Knowledge Base & Tool Registry / MCP
-- `POST /api/v1/knowledge-bases` / `GET /api/v1/knowledge-bases`
-- `POST /api/v1/knowledge-bases/{id}/documents` (multipart upload → ARQ indexing)
-- `POST /api/v1/knowledge-bases/{id}/query` (hybrid search preview)
-- `GET /api/v1/integrations/mcp/{provider_id}/tools` — Discover tools from MCP server.
-- `PUT /api/v1/agents/{id}/tools` — Assign scoped tools & approval policies per agent.
+Cost and recording encryption fields can be NULL when unverified. Erasure responses include pending recording deletions. Consumers must display these states accurately.
 
-### Leads, Consent, Campaigns & Analytics
-- `POST /api/v1/leads`, `POST /api/v1/leads/import`, `GET /api/v1/leads`, `PATCH /api/v1/leads/{id}`
-- `POST /api/v1/leads/{id}/opt-out` & `POST /api/v1/leads/{id}/erase` (DPDP erasure)
-- `POST/GET /api/v1/campaigns`, `POST /api/v1/campaigns/{id}/{start|pause|resume|cancel}`
-- `GET /api/v1/analytics/{overview|campaigns|agents|providers}`
-- `POST /api/v1/webhooks/twilio` & `POST /api/v1/webhooks/livekit`
+Errors use `{"error":{"code":"...","message":"...","details":...}}`. Public sessions, webhooks, and health endpoints have their own authentication contracts. Legacy password login and refresh endpoints are not part of the application.

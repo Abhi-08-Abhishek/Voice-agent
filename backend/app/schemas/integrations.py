@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 from typing import Any
+
 from pydantic import BaseModel, Field
 
 
 class ComposioKeyRequest(BaseModel):
-    api_key: str = Field(min_length=10, max_length=500, description="Composio API key from composio.dev")
+    api_key: str = Field(
+        min_length=10, max_length=500, description="Composio API key from composio.dev"
+    )
 
 
 class ComposioStatusOut(BaseModel):

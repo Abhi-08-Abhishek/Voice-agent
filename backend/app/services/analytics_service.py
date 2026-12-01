@@ -11,6 +11,7 @@ from app.schemas.analytics import (
     AnalyticsCampaignsOut,
     AnalyticsOverviewOut,
     AnalyticsProvidersOut,
+    AnalyticsQAOut,
     CampaignAnalyticsItem,
     OutcomeCountItem,
     ProviderAnalyticsItem,
@@ -33,18 +34,16 @@ class AnalyticsService:
 
     async def get_campaigns(self, organization_id: uuid.UUID) -> AnalyticsCampaignsOut:
         rows = await self._repo.get_campaign_analytics(organization_id)
-        return AnalyticsCampaignsOut(
-            items=[CampaignAnalyticsItem(**row) for row in rows]
-        )
+        return AnalyticsCampaignsOut(items=[CampaignAnalyticsItem(**row) for row in rows])
 
     async def get_agents(self, organization_id: uuid.UUID) -> AnalyticsAgentsOut:
         rows = await self._repo.get_agent_analytics(organization_id)
-        return AnalyticsAgentsOut(
-            items=[AgentAnalyticsItem(**row) for row in rows]
-        )
+        return AnalyticsAgentsOut(items=[AgentAnalyticsItem(**row) for row in rows])
 
     async def get_providers(self, organization_id: uuid.UUID) -> AnalyticsProvidersOut:
         rows = await self._repo.get_provider_analytics(organization_id)
-        return AnalyticsProvidersOut(
-            items=[ProviderAnalyticsItem(**row) for row in rows]
-        )
+        return AnalyticsProvidersOut(items=[ProviderAnalyticsItem(**row) for row in rows])
+
+    async def get_qa_scorecards(self, organization_id: uuid.UUID) -> AnalyticsQAOut:
+        data = await self._repo.get_qa_scorecards(organization_id)
+        return AnalyticsQAOut(**data)

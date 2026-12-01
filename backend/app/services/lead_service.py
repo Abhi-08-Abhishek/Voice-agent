@@ -1,22 +1,26 @@
 from __future__ import annotations
 
 import csv
-import hashlib
 import io
 import uuid
 from datetime import UTC, datetime
 
 from pydantic import ValidationError
-from sqlalchemy import delete, or_, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agent_core.dates import parse_appointment_datetime
 from app.core.config import Settings
 from app.core.exceptions import ConflictError, NotFoundError, ValidationDomainError
+from app.core.security import suppression_digest
 from app.db.models.call import (
+    CallAppointment,
+    CallJob,
     CallOutcome,
     CallQualification,
     CallRecording,
     CallSession,
+    ToolExecution,
     TranscriptSegment,
 )
 from app.db.models.crm import (
@@ -26,6 +30,13 @@ from app.db.models.crm import (
     Lead,
     SuppressionEntry,
 )
+from app.db.models.memory import (
+    LeadMemoryDeal,
+    LeadMemoryEpisodic,
+    LeadMemoryProfile,
+    LeadMemorySemantic,
+)
+from app.repositories.call_repo import CallRepository
 from app.repositories.identity_repo import IdentityRepository
 from app.repositories.lead_repo import LeadRepository
 from app.schemas.lead import (
@@ -42,7 +53,6 @@ from app.schemas.lead import (
     SuppressionCreate,
 )
 from app.services.compliance_service import ComplianceService
-from app.services.storage_service import delete_s3_object
 
 
 class LeadService:
@@ -99,7 +109,8 @@ class LeadService:
             email=str(payload.email) if payload.email else None,
             company=payload.company.strip() if payload.company else None,
             preferred_language=payload.preferred_language.strip(),
-            timezone=payload.timezone.strip(),
+            timezone=payload.timezone
+            or await CallRepository(self._session).get_timezone(organization_id),
             status=payload.status.strip(),
             assigned_agent_id=payload.assigned_agent_id,
             custom_fields_json=payload.custom_fields_json,
@@ -248,9 +259,7 @@ class LeadService:
     async def list_suppressions(
         self, organization_id: uuid.UUID, *, page: int = 1, page_size: int = 50
     ) -> tuple[list[SuppressionEntry], int, int]:
-        return await self._repo.list_suppressions(
-            organization_id, page=page, page_size=page_size
-        )
+        return await self._repo.list_suppressions(organization_id, page=page, page_size=page_size)
 
     async def add_suppression(
         self,
@@ -367,7 +376,7 @@ class LeadService:
                     email=row.get("email") or None,
                     company=row.get("company") or None,
                     preferred_language=row.get("preferred_language") or "en",
-                    timezone=row.get("timezone") or "Asia/Kolkata",
+                    timezone=row.get("timezone") or None,
                     status=row.get("status") or "new",
                     external_crm_id=row.get("external_crm_id") or None,
                     notes=row.get("notes") or None,
@@ -463,13 +472,22 @@ class LeadService:
         payload: CallbackScheduleCreate,
     ) -> CallbackSchedule:
         lead = await self.get_lead(organization_id, lead_id)
+        timezone_name = payload.timezone or await CallRepository(self._session).get_timezone(
+            organization_id, lead.id
+        )
+        try:
+            scheduled_for, _ = parse_appointment_datetime(
+                payload.scheduled_for.isoformat(), timezone_name
+            )
+        except ValueError as exc:
+            raise ValidationDomainError(str(exc)) from exc
         cb = CallbackSchedule(
             organization_id=organization_id,
             lead_id=lead.id,
             campaign_id=payload.campaign_id,
             source_call_id=payload.source_call_id,
-            scheduled_for=payload.scheduled_for,
-            timezone=payload.timezone.strip(),
+            scheduled_for=scheduled_for,
+            timezone=timezone_name,
             notes=payload.notes,
             status="pending",
         )
@@ -497,7 +515,15 @@ class LeadService:
         cb = await self._repo.get_callback(organization_id, callback_id)
         if not cb:
             raise NotFoundError("Callback schedule not found")
-        for field, value in payload.model_dump(exclude_unset=True).items():
+        updates = payload.model_dump(exclude_unset=True)
+        if payload.scheduled_for:
+            try:
+                updates["scheduled_for"], _ = parse_appointment_datetime(
+                    payload.scheduled_for.isoformat(), payload.timezone or cb.timezone
+                )
+            except ValueError as exc:
+                raise ValidationDomainError(str(exc)) from exc
+        for field, value in updates.items():
             setattr(cb, field, value)
         self._identity_repo.add_audit_event(
             organization_id=organization_id,
@@ -526,8 +552,10 @@ class LeadService:
 
         now = datetime.now(UTC)
         original_phone = lead.phone_e164
-        erased_token = f"erased:{lead.id}"
+        original_email = lead.email
+        erased_token = f"erased:{lead.id.hex[:24]}"
 
+        await self._session.execute(select(Lead.id).where(Lead.id == lead.id).with_for_update())
         lead.full_name = "Erased Individual"
         lead.phone_e164 = erased_token
         lead.email = None
@@ -547,9 +575,16 @@ class LeadService:
                 CallSession.to_number == original_phone,
             ),
         )
-        matched_calls = list((await self._session.execute(call_stmt)).scalars().all())
+        matched_calls = list(
+            (await self._session.execute(call_stmt.with_for_update())).scalars().all()
+        )
+        if any(call.status in {"initiated", "ringing", "in_progress"} for call in matched_calls):
+            from app.core.exceptions import ConflictError
+
+            raise ConflictError("End this lead's active calls before erasing their data")
         call_ids = [c.id for c in matched_calls]
         for call in matched_calls:
+            call.termination_reason = "data_erased"
             if call.from_number == original_phone:
                 call.from_number = erased_token
             if call.to_number == original_phone:
@@ -557,7 +592,6 @@ class LeadService:
 
         redacted_transcripts = 0
         deleted_recordings = 0
-        recordings_to_purge: list[tuple[str, str]] = []
         if call_ids:
             tr_res = await self._session.execute(
                 update(TranscriptSegment)
@@ -589,6 +623,8 @@ class LeadService:
                     objections_json=[],
                     next_step=None,
                     follow_up_date=None,
+                    qa_rubric_json=None,
+                    sentiment=None,
                 )
             )
 
@@ -606,9 +642,59 @@ class LeadService:
                 .all()
             )
             for rec in rec_rows:
-                recordings_to_purge.append((rec.storage_bucket, rec.storage_key))
                 rec.deleted_at = now
             deleted_recordings = len(rec_rows)
+
+        for model in (LeadMemoryProfile, LeadMemorySemantic, LeadMemoryEpisodic):
+            await self._session.execute(
+                delete(model).where(
+                    model.organization_id == organization_id,
+                    or_(model.lead_id == lead.id, model.phone_e164 == original_phone),
+                )
+            )
+        await self._session.execute(
+            delete(LeadMemoryDeal).where(
+                LeadMemoryDeal.organization_id == organization_id,
+                LeadMemoryDeal.lead_id == lead.id,
+            )
+        )
+        if call_ids:
+            await self._session.execute(
+                update(ToolExecution)
+                .where(
+                    ToolExecution.organization_id == organization_id,
+                    ToolExecution.call_session_id.in_(call_ids),
+                )
+                .values(arguments_json={}, result_json={}, status="redacted")
+            )
+            await self._session.execute(
+                update(CallAppointment)
+                .where(
+                    CallAppointment.organization_id == organization_id,
+                    or_(
+                        CallAppointment.lead_id == lead.id,
+                        CallAppointment.call_session_id.in_(call_ids),
+                    ),
+                )
+                .values(
+                    attendee_name="Erased Individual",
+                    attendee_email=None,
+                    attendee_phone=None,
+                    meeting_title="Erased appointment",
+                    notes=None,
+                    meeting_url=None,
+                    external_event_id=None,
+                    status="cancelled",
+                )
+            )
+        await self._session.execute(
+            update(CallJob)
+            .where(
+                CallJob.organization_id == organization_id,
+                CallJob.lead_id == lead.id,
+            )
+            .values(error_message=None, status="cancelled")
+        )
 
         consent_res = await self._session.execute(
             update(ConsentRecord)
@@ -649,25 +735,36 @@ class LeadService:
 
         suppressions_processed = 0
         if not original_phone.startswith("erased:"):
-            if payload.preserve_suppression_hash:
-                hashed_phone = f"sha256:{hashlib.sha256(original_phone.encode()).hexdigest()[:24]}"
-                sup_res = await self._session.execute(
-                    update(SuppressionEntry)
-                    .where(
-                        SuppressionEntry.organization_id == organization_id,
-                        SuppressionEntry.phone_e164 == original_phone,
-                    )
-                    .values(phone_e164=hashed_phone)
+            if self._settings is None:
+                raise ValueError("Erasure requires configured suppression hashing")
+            hashed_phone = suppression_digest(
+                original_phone, organization_id, self._settings.suppression_hash_key
+            )
+            sup_res = await self._session.execute(
+                update(SuppressionEntry)
+                .where(
+                    SuppressionEntry.organization_id == organization_id,
+                    SuppressionEntry.phone_e164 == original_phone,
                 )
-                suppressions_processed = int(sup_res.rowcount or 0)
-            else:
-                sup_res = await self._session.execute(
-                    delete(SuppressionEntry).where(
-                        SuppressionEntry.organization_id == organization_id,
-                        SuppressionEntry.phone_e164 == original_phone,
-                    )
+                .values(phone_e164=hashed_phone, reason="Suppressed after erasure")
+            )
+            suppressions_processed = int(sup_res.rowcount or 0)
+
+        from sqlalchemy import String, cast
+
+        from app.db.models.identity import AuditEvent
+
+        related = [AuditEvent.resource_id.in_([str(lead.id), original_phone, *map(str, call_ids)])]
+        for identifier in (original_phone, original_email):
+            if identifier:
+                related.append(
+                    cast(AuditEvent.metadata_json, String).contains(identifier, autoescape=True)
                 )
-                suppressions_processed = int(sup_res.rowcount or 0)
+        await self._session.execute(
+            update(AuditEvent)
+            .where(AuditEvent.organization_id == organization_id, or_(*related))
+            .values(metadata_json={"redacted": "data_erased"}, ip_address=None)
+        )
 
         audit_event = self._identity_repo.add_audit_event(
             organization_id=organization_id,
@@ -688,15 +785,29 @@ class LeadService:
         await self._session.commit()
 
         if self._settings is not None:
-            for bucket, key in recordings_to_purge:
-                await delete_s3_object(bucket=bucket, storage_key=key, settings=self._settings)
+            from app.services.storage_service import purge_deleted_recordings
 
+            deleted_recordings = await purge_deleted_recordings(
+                self._session, self._settings, organization_id, call_ids=call_ids
+            )
+
+        pending_deletions = await self._session.scalar(
+            select(func.count())
+            .select_from(CallRecording)
+            .where(
+                CallRecording.organization_id == organization_id,
+                CallRecording.call_session_id.in_(call_ids),
+                CallRecording.deleted_at.is_not(None),
+                CallRecording.storage_key != "",
+            )
+        )
         return LeadErasureResultOut(
             lead_id=lead.id,
             erased_at=now,
             anonymized_calls=len(call_ids),
             redacted_transcripts=redacted_transcripts,
             deleted_recordings=deleted_recordings,
+            pending_recording_deletions=pending_deletions,
             redacted_consents=redacted_consents,
             cancelled_callbacks=cancelled_callbacks,
             suppressions_processed=suppressions_processed,

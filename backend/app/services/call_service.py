@@ -34,14 +34,15 @@ class CallService:
         if rec is None:
             return None
         out = CallRecordingOut.model_validate(rec)
-        if self._settings is not None:
+        if self._settings is not None and out.size_bytes and out.size_bytes > 0:
             out.playback_url = generate_s3_presigned_get_url(
                 bucket=out.storage_bucket,
                 storage_key=out.storage_key,
                 region=self._settings.s3_region,
                 access_key=self._settings.s3_access_key,
                 secret_key=self._settings.s3_secret_key,
-                endpoint_url=self._settings.s3_endpoint_url,
+                endpoint_url=self._settings.s3_public_endpoint_url
+                or self._settings.s3_endpoint_url,
                 expires_seconds=self._settings.s3_presign_expires_seconds,
             )
         return out
@@ -90,23 +91,15 @@ class CallService:
         return CallSessionDetailOut.model_validate(
             {
                 **call.__dict__,
-                "transcripts": [
-                    TranscriptSegmentOut.model_validate(seg) for seg in transcripts
-                ],
+                "transcripts": [TranscriptSegmentOut.model_validate(seg) for seg in transcripts],
                 "outcome": CallOutcomeOut.model_validate(outcome) if outcome else None,
                 "qualification": (
-                    CallQualificationOut.model_validate(qualification)
-                    if qualification
-                    else None
+                    CallQualificationOut.model_validate(qualification) if qualification else None
                 ),
                 "usage": CallUsageMetricOut.model_validate(usage) if usage else None,
                 "recording": self._serialize_recording(recording),
-                "tool_executions": [
-                    ToolExecutionOut.model_validate(te) for te in tool_executions
-                ],
-                "appointments": [
-                    CallAppointmentOut.model_validate(appt) for appt in appointments
-                ],
+                "tool_executions": [ToolExecutionOut.model_validate(te) for te in tool_executions],
+                "appointments": [CallAppointmentOut.model_validate(appt) for appt in appointments],
             }
         )
 

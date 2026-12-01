@@ -11,10 +11,8 @@ dependencies = [
     "email-validator>=2.2.0",
     "sqlalchemy[asyncio]>=2.0.36",
     "asyncpg>=0.30.0",
-    "alembic>=1.14.0",
     "pgvector>=0.3.6",
     "pyjwt>=2.9.0",
-    "pwdlib[argon2]>=0.2.1",
     "cryptography>=43.0.0",
     "structlog>=24.4.0",
     "redis>=5.2.0",
@@ -25,8 +23,15 @@ dependencies = [
     "python-multipart>=0.0.12",
     "httpx>=0.27.2",
     "mcp>=1.0.0",
+    "jsonschema>=4.23.0",
     "tzdata>=2024.2",
     "composio-core>=0.7.22",
+    "neo4j>=5.26.0",
+    "livekit-agents[silero,deepgram,cartesia,elevenlabs,openai,groq,google,mcp]>=1.8.0",
+    "livekit-plugins-sarvam>=0.1.0",
+    "opentelemetry-api>=1.28.0",
+    "opentelemetry-sdk>=1.28.0",
+    "langfuse>=2.50.0",
 ]
 
 [dependency-groups]
@@ -37,11 +42,11 @@ dev = [
 [tool.ruff]
 target-version = "py312"
 line-length = 100
-src = ["app"]
+src = ["app", "agent_core", "voice_worker"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC"]
 ignore = ["B008"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["app"]
+known-first-party = ["app", "agent_core", "voice_worker"]

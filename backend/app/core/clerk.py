@@ -3,10 +3,12 @@ from __future__ import annotations
 import base64
 import logging
 from typing import Any
+
 import httpx
 import jwt
 from jwt import PyJWKClient
 
+from agent_core.constants import CLERK_API_BASE
 from app.core.config import get_settings
 from app.core.exceptions import UnauthorizedError
 
@@ -22,10 +24,9 @@ def get_clerk_domain() -> str:
         return _clerk_domain
 
     settings = get_settings()
-    pk = settings.clerk_publishable_key
+    pk = settings.clerk_publishable_key.strip()
     if not pk:
-        # Fallback default from project configuration
-        pk = "pk_test_cGF0aWVudC1wZWFjb2NrLTcxOTEuY2xlcmsuYWNjb3VudHMuZGV2JA"
+        raise UnauthorizedError("CLERK_PUBLISHABLE_KEY is not configured")
 
     try:
         parts = pk.split("_")
@@ -36,7 +37,7 @@ def get_clerk_domain() -> str:
         return domain
     except Exception as exc:
         logger.error(f"Failed to decode Clerk publishable key: {exc}")
-        return "patient-peacock-7191.clerk.accounts.dev"
+        raise UnauthorizedError("Invalid CLERK_PUBLISHABLE_KEY format") from exc
 
 
 def get_jwks_client() -> PyJWKClient:
@@ -74,15 +75,15 @@ def verify_clerk_token(token: str) -> dict[str, Any]:
 async def fetch_clerk_user_profile(clerk_user_id: str) -> dict[str, Any]:
     """Fetch user details directly from Clerk Backend API."""
     settings = get_settings()
-    secret_key = settings.clerk_secret_key
+    secret_key = settings.clerk_secret_key.strip()
     if not secret_key:
-        secret_key = "sk_test_fwkp1TqWk6hM45PnHWMBnck102bUSjyRdDDhAQPn7w"
+        raise UnauthorizedError("CLERK_SECRET_KEY is not configured")
 
     headers = {
         "Authorization": f"Bearer {secret_key}",
         "Content-Type": "application/json",
     }
-    url = f"https://api.clerk.com/v1/users/{clerk_user_id}"
+    url = f"{CLERK_API_BASE}/users/{clerk_user_id}"
 
     async with httpx.AsyncClient(timeout=10.0) as client:
         resp = await client.get(url, headers=headers)

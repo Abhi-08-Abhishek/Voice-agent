@@ -17,6 +17,13 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from agent_core.constants import (
+    DEFAULT_CALL_TIMEOUT_SECONDS,
+    DEFAULT_CHAT_MODELS,
+    DEFAULT_MAX_DURATION_SECONDS,
+    DEFAULT_STT_MODELS,
+    DEFAULT_TTS_MODELS,
+)
 from app.db.base import Base, JSONType, TimestampMixin, UUIDPrimaryKeyMixin
 
 
@@ -49,9 +56,14 @@ class Agent(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         ),
         nullable=True,
     )
-    deleted_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
+    widget_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    widget_key: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, unique=True, index=True
     )
+    widget_config_json: Mapped[dict[str, Any]] = mapped_column(
+        JSONType, default=dict, nullable=False
+    )
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     versions: Mapped[list[AgentVersion]] = relationship(
         back_populates="agent",
@@ -108,7 +120,9 @@ class AgentVersion(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         nullable=True,
     )
     stt_provider_key: Mapped[str] = mapped_column(String(64), default="sarvam", nullable=False)
-    stt_model: Mapped[str] = mapped_column(String(120), default="saaras:v4", nullable=False)
+    stt_model: Mapped[str] = mapped_column(
+        String(120), default=DEFAULT_STT_MODELS["sarvam"], nullable=False
+    )
 
     tts_provider_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True),
@@ -116,7 +130,9 @@ class AgentVersion(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         nullable=True,
     )
     tts_provider_key: Mapped[str] = mapped_column(String(64), default="cartesia", nullable=False)
-    tts_model: Mapped[str] = mapped_column(String(120), default="sonic-2", nullable=False)
+    tts_model: Mapped[str] = mapped_column(
+        String(120), default=DEFAULT_TTS_MODELS["cartesia"], nullable=False
+    )
     voice_id: Mapped[str] = mapped_column(String(160), default="default", nullable=False)
     speaking_speed: Mapped[float] = mapped_column(Float, default=1.0, nullable=False)
 
@@ -126,7 +142,9 @@ class AgentVersion(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         nullable=True,
     )
     llm_provider_key: Mapped[str] = mapped_column(String(64), default="openai", nullable=False)
-    llm_model: Mapped[str] = mapped_column(String(120), default="gpt-4o-mini", nullable=False)
+    llm_model: Mapped[str] = mapped_column(
+        String(120), default=DEFAULT_CHAT_MODELS["openai"], nullable=False
+    )
     temperature: Mapped[float] = mapped_column(Float, default=0.4, nullable=False)
 
     # Sales Workflow, Qualification & Safety
@@ -139,8 +157,12 @@ class AgentVersion(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     handoff_rules_json: Mapped[dict[str, Any]] = mapped_column(
         JSONType, default=dict, nullable=False
     )
-    call_timeout_seconds: Mapped[int] = mapped_column(Integer, default=30, nullable=False)
-    max_duration_seconds: Mapped[int] = mapped_column(Integer, default=900, nullable=False)
+    call_timeout_seconds: Mapped[int] = mapped_column(
+        Integer, default=DEFAULT_CALL_TIMEOUT_SECONDS, nullable=False
+    )
+    max_duration_seconds: Mapped[int] = mapped_column(
+        Integer, default=DEFAULT_MAX_DURATION_SECONDS, nullable=False
+    )
     fallback_behavior_json: Mapped[dict[str, Any]] = mapped_column(
         JSONType, default=dict, nullable=False
     )
@@ -156,9 +178,7 @@ class AgentKnowledgeSource(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     """Links an agent to authorized knowledge base sources."""
 
     __tablename__ = "agent_knowledge_sources"
-    __table_args__ = (
-        Index("ix_agent_kb_unique", "agent_id", "knowledge_source_id", unique=True),
-    )
+    __table_args__ = (Index("ix_agent_kb_unique", "agent_id", "knowledge_source_id", unique=True),)
 
     agent_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),

@@ -72,6 +72,9 @@ class SandboxService:
                 "agent_id": str(agent.id),
                 "agent_version_id": str(agent.active_version.id),
                 "language_override": payload.language_override,
+                "initial_message": payload.initial_message.strip()
+                if payload.initial_message
+                else None,
                 "direction": "webrtc_sandbox",
             }
         )

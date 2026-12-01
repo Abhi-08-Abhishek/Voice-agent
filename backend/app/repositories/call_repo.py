@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
+from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.db.models.agent import AgentVersion
 from app.db.models.call import (
     CallAppointment,
     CallOutcome,
@@ -38,6 +41,28 @@ class CallRepository:
         self._session.add(segment)
         return segment
 
+    async def get_timezone(
+        self, organization_id: uuid.UUID, lead_id: uuid.UUID | None = None
+    ) -> str:
+        from app.db.models.crm import Lead
+        from app.db.models.identity import Organization
+
+        stmt = (
+            select(func.coalesce(func.nullif(Lead.timezone, ""), Organization.default_timezone))
+            .select_from(Organization)
+            .outerjoin(
+                Lead,
+                (Lead.id == lead_id)
+                & (Lead.organization_id == organization_id)
+                & Lead.deleted_at.is_(None),
+            )
+            .where(Organization.id == organization_id, Organization.is_active.is_(True))
+        )
+        timezone = await self._session.scalar(stmt)
+        if not timezone:
+            raise ValueError("Organization timezone is unavailable")
+        return timezone
+
     async def list_calls(
         self,
         organization_id: uuid.UUID,
@@ -61,14 +86,20 @@ class CallRepository:
             stmt = stmt.where(CallSession.agent_id == agent_id)
         return await paginate_select(self._session, stmt, page=page, page_size=page_size)
 
-    async def get_call(
-        self, organization_id: uuid.UUID, call_id: uuid.UUID
-    ) -> CallSession | None:
+    async def get_call(self, organization_id: uuid.UUID, call_id: uuid.UUID) -> CallSession | None:
         stmt = select(CallSession).where(
             CallSession.id == call_id,
             CallSession.organization_id == organization_id,
         )
         return (await self._session.execute(stmt)).scalar_one_or_none()
+
+    async def delete_call_session(self, organization_id: uuid.UUID, call_id: uuid.UUID) -> int:
+        stmt = delete(CallSession).where(
+            CallSession.id == call_id,
+            CallSession.organization_id == organization_id,
+        )
+        res = await self._session.execute(stmt)
+        return int(res.rowcount or 0)
 
     async def list_transcripts(
         self,
@@ -164,6 +195,19 @@ class CallRepository:
         )
         return (await self._session.execute(stmt)).scalar_one_or_none()
 
+    async def get_call_session_for_webhook(
+        self, call_id: uuid.UUID
+    ) -> tuple[CallSession, str | None] | None:
+        stmt = (
+            select(CallSession, AgentVersion.greeting_message)
+            .outerjoin(AgentVersion, AgentVersion.id == CallSession.agent_version_id)
+            .where(CallSession.id == call_id)
+        )
+        row = (await self._session.execute(stmt)).first()
+        if not row:
+            return None
+        return row[0], row[1]
+
     async def get_call_by_room_for_webhook(self, room_name: str) -> CallSession | None:
         stmt = select(CallSession).where(CallSession.livekit_room_name == room_name)
         return (await self._session.execute(stmt)).scalar_one_or_none()
@@ -200,21 +244,67 @@ class CallRepository:
         self._session.add(appointment)
         return appointment
 
+    @staticmethod
+    def deduplicate_appointments(items: list[CallAppointment]) -> list[CallAppointment]:
+        """Collapse retry-duplicate bookings from the same call & slot, keeping the latest."""
+        by_key: dict[tuple[Any, ...], CallAppointment] = {}
+        order: list[tuple[Any, ...]] = []
+        for item in items:
+            slot_minute = item.scheduled_start.replace(second=0, microsecond=0)
+            key = (
+                item.call_session_id,
+                (item.meeting_title or "").strip().lower(),
+                slot_minute,
+            )
+            existing = by_key.get(key)
+            if existing is None:
+                by_key[key] = item
+                order.append(key)
+            elif (item.updated_at or item.created_at) >= (
+                existing.updated_at or existing.created_at
+            ):
+                by_key[key] = item
+        return [by_key[k] for k in order]
+
     async def list_appointments(
         self,
         organization_id: uuid.UUID,
         *,
         call_session_id: uuid.UUID | None = None,
+        start_date: datetime | None = None,
+        end_date: datetime | None = None,
+        status_filter: str | None = None,
+        deduplicate: bool = True,
         page: int = 1,
         page_size: int = 20,
     ) -> tuple[list[CallAppointment], int, int]:
+        order_col = (
+            CallAppointment.scheduled_start.asc()
+            if (start_date or end_date)
+            else CallAppointment.scheduled_start.desc()
+        )
         stmt = (
             select(CallAppointment)
             .where(CallAppointment.organization_id == organization_id)
-            .order_by(CallAppointment.scheduled_start.desc())
+            .order_by(order_col, CallAppointment.created_at.desc())
         )
         if call_session_id:
             stmt = stmt.where(CallAppointment.call_session_id == call_session_id)
+        if start_date:
+            stmt = stmt.where(CallAppointment.scheduled_start >= start_date)
+        if end_date:
+            stmt = stmt.where(CallAppointment.scheduled_start <= end_date)
+        if status_filter:
+            stmt = stmt.where(CallAppointment.status == status_filter)
+
+        if deduplicate:
+            rows = list((await self._session.execute(stmt)).scalars().all())
+            unique = self.deduplicate_appointments(rows)
+            total = len(unique)
+            total_pages = max(1, (total + page_size - 1) // page_size)
+            offset = (page - 1) * page_size
+            return unique[offset : offset + page_size], total, total_pages
+
         return await paginate_select(self._session, stmt, page=page, page_size=page_size)
 
     async def get_appointment(
@@ -225,3 +315,13 @@ class CallRepository:
             CallAppointment.organization_id == organization_id,
         )
         return (await self._session.execute(stmt)).scalar_one_or_none()
+
+    async def delete_appointment(
+        self, organization_id: uuid.UUID, appointment_id: uuid.UUID
+    ) -> bool:
+        stmt = delete(CallAppointment).where(
+            CallAppointment.id == appointment_id,
+            CallAppointment.organization_id == organization_id,
+        )
+        res = await self._session.execute(stmt)
+        return bool(res.rowcount)

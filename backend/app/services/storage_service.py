@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import re
@@ -32,7 +33,12 @@ def _generate_s3_presigned_url(
     now_utc: datetime | None = None,
 ) -> str | None:
     """Build an AWS Signature V4 presigned URL for GET or DELETE S3/MinIO object calls."""
-    if not bucket or not storage_key or not access_key or not secret_key:
+    if (
+        not bucket
+        or (not storage_key and http_method not in {"PUT", "HEAD"})
+        or not access_key
+        or not secret_key
+    ):
         return None
 
     now = (now_utc or datetime.now(UTC)).astimezone(UTC)
@@ -42,7 +48,9 @@ def _generate_s3_presigned_url(
 
     if endpoint_url:
         parsed = urlparse(endpoint_url.rstrip("/"))
-        scheme = parsed.scheme or "http"
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError("Configure an absolute HTTP or HTTPS storage endpoint")
+        scheme = parsed.scheme
         host = parsed.netloc
         base_path = parsed.path.rstrip("/")
         canonical_uri = f"{base_path}/{quote(bucket, safe='~')}/{quote(clean_key, safe='/~')}"
@@ -120,7 +128,7 @@ async def delete_s3_object(
     storage_key: str,
     settings: Settings,
 ) -> bool:
-    """Best-effort delete of an S3/MinIO object using a presigned SigV4 DELETE URL."""
+    """Delete an object and report whether storage confirmed its absence."""
     url = _generate_s3_presigned_url(
         http_method="DELETE",
         bucket=bucket,
@@ -146,6 +154,44 @@ def sanitize_filename(filename: str) -> str:
     base = Path(filename or "document.txt").name
     cleaned = _SAFE_FILENAME_RE.sub("_", base).strip("._")
     return cleaned or "document.txt"
+
+
+async def purge_deleted_recordings(
+    session, settings: Settings, organization_id=None, *, call_ids=None
+) -> int:
+    from sqlalchemy import select
+
+    from app.db.models.call import CallRecording
+
+    query = (
+        select(CallRecording)
+        .where(
+            CallRecording.deleted_at.is_not(None),
+            CallRecording.storage_key != "",
+        )
+        .limit(100)
+    )
+    if organization_id is not None:
+        query = query.where(CallRecording.organization_id == organization_id)
+    if call_ids is not None:
+        query = query.where(CallRecording.call_session_id.in_(call_ids))
+    recordings = list((await session.scalars(query)).all())
+    semaphore = asyncio.Semaphore(5)
+
+    async def purge(recording: CallRecording) -> bool:
+        async with semaphore:
+            return await delete_s3_object(
+                bucket=recording.storage_bucket,
+                storage_key=recording.storage_key,
+                settings=settings,
+            )
+
+    results = await asyncio.gather(*(purge(recording) for recording in recordings))
+    for recording, deleted in zip(recordings, results, strict=True):
+        if deleted:
+            recording.storage_key = ""
+    await session.commit()
+    return sum(results)
 
 
 class LocalDocumentStorage:
@@ -185,3 +231,31 @@ class LocalDocumentStorage:
         target = self._resolve_key_path(storage_key)
         if target.exists():
             target.unlink()
+
+
+async def initialize_recording_bucket(settings: Settings) -> None:
+    if not settings.s3_endpoint_url:
+        raise ValueError("Create cloud S3 buckets through your infrastructure configuration")
+    url = _generate_s3_presigned_url(
+        http_method="PUT",
+        bucket=settings.s3_bucket_recordings,
+        storage_key="",
+        region=settings.s3_region,
+        access_key=settings.s3_access_key,
+        secret_key=settings.s3_secret_key,
+        endpoint_url=settings.s3_endpoint_url,
+    )
+    if not url:
+        raise ValueError("Configure storage credentials before creating the bucket")
+    async with httpx.AsyncClient(timeout=15) as client:
+        result = await client.put(url)
+    if not result.is_success and "BucketAlreadyOwnedByYou" not in result.text:
+        raise ValueError(f"Storage bucket creation failed with HTTP {result.status_code}")
+
+
+if __name__ == "__main__":
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    asyncio.run(initialize_recording_bucket(settings))
+    print(f"Recording bucket ready: {settings.s3_bucket_recordings}")

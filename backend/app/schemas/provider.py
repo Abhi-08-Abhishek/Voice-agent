@@ -6,13 +6,22 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-ProviderCategory = Literal["stt", "tts", "llm", "realtime", "mcp", "crm", "composio"]
+ProviderCategory = Literal["stt", "tts", "llm", "realtime", "mcp", "crm", "composio", "graph"]
 TrunkCarrier = Literal["twilio", "telnyx", "plivo", "exotel", "custom_sip"]
 TrunkDirection = Literal["inbound", "outbound", "both"]
 CallerIdSeries = Literal["standard", "140", "160"]
 
 
+class ProviderTestOut(BaseModel):
+    provider_id: uuid.UUID
+    ok: bool
+    latency_ms: int | None
+    verification: Literal["verified", "failed", "unverified"]
+    message: str
+
+
 class ProviderCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=2, max_length=120)
     category: ProviderCategory
     provider_key: str = Field(min_length=2, max_length=64)
@@ -22,6 +31,7 @@ class ProviderCreate(BaseModel):
 
 
 class ProviderUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     name: str | None = Field(default=None, min_length=2, max_length=120)
     credentials: dict[str, Any] | None = Field(default=None, min_length=1)
     config_json: dict[str, Any] | None = None
@@ -46,6 +56,7 @@ class ProviderOut(BaseModel):
 
 
 class TelephonyTrunkCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=2, max_length=120)
     carrier: TrunkCarrier = "twilio"
     direction: TrunkDirection = "both"
@@ -60,6 +71,7 @@ class TelephonyTrunkCreate(BaseModel):
 
 
 class TelephonyTrunkUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     name: str | None = Field(default=None, min_length=2, max_length=120)
     direction: TrunkDirection | None = None
     sip_domain: str | None = Field(default=None, min_length=3, max_length=255)

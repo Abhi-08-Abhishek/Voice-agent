@@ -1,29 +1,44 @@
+x-backend: &backend
+  image: voice-agent-backend:local
+  build: ./backend
+  env_file: .env
+  environment: &backend-environment
+    DATABASE_URL: ${DOCKER_DATABASE_URL:?Set DOCKER_DATABASE_URL for the postgres service}
+    REDIS_URL: redis://redis:6379/0
+    ARQ_ENABLED: "true"
+    LOCAL_STORAGE_DIR: /app/storage
+    LIVEKIT_INTERNAL_URL: ${DOCKER_LIVEKIT_URL}
+    S3_ENDPOINT_URL: ${DOCKER_S3_ENDPOINT_URL}
+  volumes:
+    - document_storage:/app/storage
+  init: true
+
 services:
   postgres:
-    image: pgvector/pgvector:pg16
+    image: pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
     container_name: voice_agent_postgres
     restart: unless-stopped
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-voiceagent}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-voiceagent_dev_pass}
-      POSTGRES_DB: ${POSTGRES_DB:-voiceagent}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB}
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-voiceagent} -d ${POSTGRES_DB:-voiceagent}"]
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
       interval: 5s
       timeout: 5s
       retries: 10
 
   redis:
-    image: redis:7-alpine
+    image: redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     container_name: voice_agent_redis
     restart: unless-stopped
     command: redis-server --appendonly yes
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -32,31 +47,178 @@ services:
       timeout: 3s
       retries: 10
 
+  initialize:
+    <<: *backend
+    profiles: [app]
+    command: ["python", "-m", "app.db.initialize"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *backend
+    profiles: [app]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      initialize:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,urllib.request; urllib.request.urlopen('http://localhost:8000'+os.environ['API_V1_PREFIX']+'/health/ready')"]
+      interval: 15s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+
+  background:
+    <<: *backend
+    profiles: [app]
+    restart: unless-stopped
+    command: ["arq", "app.workers.arq_worker.WorkerSettings"]
+    depends_on:
+      initialize:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "arq", "app.workers.arq_worker.WorkerSettings", "--check"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+
+  voice:
+    <<: *backend
+    profiles: [app]
+    restart: unless-stopped
+    command: ["python", "-m", "voice_worker.main", "start"]
+    depends_on:
+      initialize:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8081/')"]
+      interval: 15s
+      timeout: 5s
+      start_period: 90s
+      retries: 3
+
+  frontend:
+    profiles: [app]
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:?Set the browser API URL}
+        NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${CLERK_PUBLISHABLE_KEY:?Set the Clerk publishable key}
+    restart: unless-stopped
+    init: true
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL}
+      NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${CLERK_PUBLISHABLE_KEY}
+      CLERK_SECRET_KEY: ${CLERK_SECRET_KEY}
+      API_INTERNAL_URL: http://api:8000${API_V1_PREFIX}
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/login').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
   livekit:
-    image: livekit/livekit-server:latest
+    profiles: [local-media]
+    image: livekit/livekit-server@sha256:25cd902de7cacbd5f1f779f6a6ac1eae20ba8f56b0935934ce6b0ab80d1e3d20
     container_name: voice_agent_livekit
     restart: unless-stopped
-    command: --dev --bind 0.0.0.0
+    environment:
+      LIVEKIT_CONFIG: |
+        port: 7880
+        bind_addresses: ["0.0.0.0"]
+        rtc:
+          tcp_port: 7881
+          udp_port: 7882
+          use_external_ip: false
+        redis:
+          address: redis:6379
+        keys:
+          "${LIVEKIT_API_KEY}": "${LIVEKIT_API_SECRET}"
     ports:
       - "7880:7880"
       - "7881:7881"
       - "7882:7882/udp"
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  sip:
+    profiles: [local-media]
+    image: livekit/sip@sha256:bb3a1f30936b1fa6b4a1b8895e62df2b0919d6e0a04d223112a2df3a2d8878c4
+    restart: unless-stopped
+    environment:
+      SIP_CONFIG_BODY: |
+        api_key: "${LIVEKIT_API_KEY}"
+        api_secret: "${LIVEKIT_API_SECRET}"
+        ws_url: ws://livekit:7880
+        redis:
+          address: redis:6379
+        sip_port: 5060
+        rtp_port: 10000-10100
+        use_external_ip: false
+    ports:
+      - "5060:5060/tcp"
+      - "5060:5060/udp"
+      - "10000-10100:10000-10100/udp"
+    depends_on: [livekit]
+
+  egress:
+    profiles: [local-media]
+    image: livekit/egress@sha256:ac244a40268ce1dd1510fbff6eb529609ec68aceff1602343f79be8ca08c355b
+    restart: unless-stopped
+    cap_add: [SYS_ADMIN]
+    environment:
+      EGRESS_CONFIG_BODY: |
+        api_key: "${LIVEKIT_API_KEY}"
+        api_secret: "${LIVEKIT_API_SECRET}"
+        ws_url: ws://livekit:7880
+        insecure: true
+        redis:
+          address: redis:6379
+    depends_on: [livekit]
+
+  initialize-storage:
+    <<: *backend
+    profiles: [local-storage]
+    command: ["python", "-m", "app.services.storage_service"]
+    depends_on:
+      minio:
+        condition: service_healthy
 
   minio:
-    image: minio/minio:latest
+    profiles: [local-storage]
+    build:
+      context: ./deploy
+      dockerfile: minio.Dockerfile
+    image: voice-agent-minio:local
     container_name: voice_agent_minio
     restart: unless-stopped
-    command: server /data --console-address ":9001"
+    command: ["server", "/data", "--console-address", ":9001"]
     environment:
-      MINIO_ROOT_USER: ${S3_ACCESS_KEY:-minioadmin}
-      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-minioadmin_dev_pass}
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
     volumes:
       - minio_data:/data
     healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -65,3 +227,4 @@ volumes:
   postgres_data:
   redis_data:
   minio_data:
+  document_storage:

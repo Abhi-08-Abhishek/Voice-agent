@@ -4,8 +4,9 @@ import uuid
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.schemas.common import CallingHours
 from app.schemas.lead import CallComplianceType
 
 CampaignStatus = Literal[
@@ -26,9 +27,7 @@ class CampaignCreate(BaseModel):
     campaign_type: CallComplianceType = "promotional_140"
     dlt_template_id: str | None = Field(default=None, max_length=120)
     target_language: str = Field(default="hinglish", max_length=32)
-    calling_hours_json: dict[str, Any] = Field(
-        default_factory=lambda: {"start": "09:00", "end": "21:00"}
-    )
+    calling_hours_json: CallingHours = Field(default_factory=dict)
     scheduled_start_at: datetime | None = None
     scheduled_end_at: datetime | None = None
     max_attempts: int = Field(default=3, ge=1, le=10)
@@ -39,6 +38,15 @@ class CampaignCreate(BaseModel):
     follow_up_strategy_json: dict[str, Any] = Field(default_factory=dict)
     lead_ids: list[uuid.UUID] = Field(default_factory=list)
 
+    @field_validator("qualification_criteria_json", "follow_up_strategy_json")
+    @classmethod
+    def reject_unsupported_rules(cls, value):
+        if value:
+            raise ValueError(
+                "Configure qualification on the agent and schedule follow-ups explicitly"
+            )
+        return value
+
 
 class CampaignUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=2, max_length=160)
@@ -47,7 +55,7 @@ class CampaignUpdate(BaseModel):
     campaign_type: CallComplianceType | None = None
     dlt_template_id: str | None = Field(default=None, max_length=120)
     target_language: str | None = Field(default=None, max_length=32)
-    calling_hours_json: dict[str, Any] | None = None
+    calling_hours_json: CallingHours | None = None
     scheduled_start_at: datetime | None = None
     scheduled_end_at: datetime | None = None
     max_attempts: int | None = Field(default=None, ge=1, le=10)
@@ -56,6 +64,15 @@ class CampaignUpdate(BaseModel):
     campaign_instructions: str | None = None
     qualification_criteria_json: dict[str, Any] | None = None
     follow_up_strategy_json: dict[str, Any] | None = None
+
+    @field_validator("qualification_criteria_json", "follow_up_strategy_json")
+    @classmethod
+    def reject_unsupported_rules(cls, value):
+        if value:
+            raise ValueError(
+                "Configure qualification on the agent and schedule follow-ups explicitly"
+            )
+        return value
 
 
 class CampaignSummaryStats(BaseModel):

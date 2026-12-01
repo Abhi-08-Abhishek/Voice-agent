@@ -14,6 +14,7 @@ from app.schemas.provider import (
     ProviderCategory,
     ProviderCreate,
     ProviderOut,
+    ProviderTestOut,
     ProviderUpdate,
     TelephonyTrunkCreate,
     TelephonyTrunkOut,
@@ -45,9 +46,7 @@ async def list_providers(
     )
     return PaginatedResponse(
         items=[ProviderOut.model_validate(item) for item in items],
-        meta=PaginationMeta(
-            page=page, page_size=page_size, total=total, total_pages=total_pages
-        ),
+        meta=PaginationMeta(page=page, page_size=page_size, total=total, total_pages=total_pages),
     )
 
 
@@ -87,6 +86,21 @@ async def update_provider(
     return ProviderOut.model_validate(provider)
 
 
+@router.post("/providers/{provider_id}/test", response_model=ProviderTestOut)
+async def test_provider(
+    provider_id: uuid.UUID,
+    current_user: User = Depends(require_roles("owner", "admin", "operator")),
+    session: AsyncSession = Depends(get_db_session),
+    settings: Settings = Depends(get_settings),
+) -> ProviderTestOut:
+    """Verify live connectivity for a saved provider (such as Neo4j Graph DB)."""
+    service = ProviderService(session, settings)
+    return await service.test_provider(
+        organization_id=current_user.organization_id,
+        provider_id=provider_id,
+    )
+
+
 @router.delete("/providers/{provider_id}", response_model=MessageResponse)
 async def delete_provider(
     provider_id: uuid.UUID,
@@ -119,9 +133,7 @@ async def list_telephony_trunks(
     )
     return PaginatedResponse(
         items=[TelephonyTrunkOut.model_validate(item) for item in items],
-        meta=PaginationMeta(
-            page=page, page_size=page_size, total=total, total_pages=total_pages
-        ),
+        meta=PaginationMeta(page=page, page_size=page_size, total=total, total_pages=total_pages),
     )
 
 
@@ -227,5 +239,3 @@ async def detect_trunk_phone_number(
         detected=False,
         message=f"Auto-detection is not supported for carrier {payload.carrier}.",
     )
-
-

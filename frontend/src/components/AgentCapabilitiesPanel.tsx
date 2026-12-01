@@ -7,6 +7,7 @@ import type {
   AgentKnowledgeLink,
   AgentToolPermission,
   ApprovalPolicy,
+  FaqCacheEntry,
   KnowledgeSource,
   McpDiscoveredTool,
   McpDiscoveryResponse,
@@ -30,17 +31,25 @@ interface DraftToolRule {
   is_enabled: boolean;
 }
 
-export function AgentCapabilitiesPanel({ agentId }: { agentId: string }) {
+export function AgentCapabilitiesPanel({
+  agentId,
+  initialProviders,
+}: {
+  agentId: string;
+  initialProviders?: ProviderConfig[];
+}) {
   const [kbDrafts, setKbDrafts] = useState<DraftKbLink[]>([]);
   const [mcpProviders, setMcpProviders] = useState<ProviderConfig[]>([]);
   const [selectedProviderId, setSelectedProviderId] = useState<string>("");
   const [discoveredTools, setDiscoveredTools] = useState<McpDiscoveredTool[]>([]);
   const [toolRules, setToolRules] = useState<DraftToolRule[]>([]);
+  const [faqCache, setFaqCache] = useState<FaqCacheEntry[]>([]);
   const [manualToolName, setManualToolName] = useState("");
 
   const [loading, setLoading] = useState(true);
   const [discovering, setDiscovering] = useState(false);
   const [savingKb, setSavingKb] = useState(false);
+  const [clearingFaq, setClearingFaq] = useState(false);
   const [savingTools, setSavingTools] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -49,12 +58,18 @@ export function AgentCapabilitiesPanel({ agentId }: { agentId: string }) {
     setLoading(true);
     setError(null);
     try {
-      const [sourcesRes, linksRes, providersRes, permsRes] = await Promise.all([
+      const [sourcesRes, linksRes, providersList, permsRes, faqList] = await Promise.all([
         apiFetch<PaginatedResponse<KnowledgeSource>>("/knowledge-bases?page_size=100"),
         apiFetch<AgentKnowledgeLink[]>(`/agents/${agentId}/knowledge-bases`),
-        apiFetch<PaginatedResponse<ProviderConfig>>("/providers?page_size=100"),
+        initialProviders !== undefined
+          ? Promise.resolve(initialProviders)
+          : apiFetch<PaginatedResponse<ProviderConfig>>("/providers?page_size=100").then(
+              (res) => res.items,
+            ),
         apiFetch<AgentToolPermission[]>(`/agents/${agentId}/tools`),
+        apiFetch<FaqCacheEntry[]>(`/agents/${agentId}/faq-cache`),
       ]);
+      setFaqCache(faqList);
 
       const linkMap = new Map(linksRes.map((l) => [l.knowledge_source_id, l]));
       setKbDrafts(
@@ -70,7 +85,7 @@ export function AgentCapabilitiesPanel({ agentId }: { agentId: string }) {
         }),
       );
 
-      const externalProviders = providersRes.items.filter(
+      const externalProviders = providersList.filter(
         (p) =>
           (p.category === "mcp" || p.category === "crm" || p.category === "composio") &&
           p.is_active,
@@ -94,7 +109,7 @@ export function AgentCapabilitiesPanel({ agentId }: { agentId: string }) {
     } finally {
       setLoading(false);
     }
-  }, [agentId]);
+  }, [agentId, initialProviders]);
 
   useEffect(() => {
     void loadCapabilities();
@@ -176,6 +191,23 @@ export function AgentCapabilitiesPanel({ agentId }: { agentId: string }) {
       setError(err instanceof Error ? err.message : "Failed to save tool permissions");
     } finally {
       setSavingTools(false);
+    }
+  }
+
+  async function handleClearFaqCache() {
+    setClearingFaq(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await apiFetch<{ message: string }>(`/agents/${agentId}/faq-cache`, {
+        method: "DELETE",
+      });
+      setFaqCache([]);
+      setNotice(res.message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to clear FAQ cache");
+    } finally {
+      setClearingFaq(false);
     }
   }
 
@@ -287,6 +319,55 @@ export function AgentCapabilitiesPanel({ agentId }: { agentId: string }) {
                       />
                     </label>
                   </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Semantic FAQ Cache Inspector */}
+      <div className="rounded-xl border border-[#e5e7eb] bg-white shadow-2xs">
+        <div className="flex items-center justify-between border-b border-[#e5e7eb] px-5 py-3">
+          <div>
+            <h2 className="text-[13px] font-semibold text-gray-900">
+              Semantic FAQ Response Cache ({faqCache.length})
+            </h2>
+            <p className="text-[11.5px] text-gray-500">
+              Verified KB answers cached per active agent version for low-latency repeat FAQs
+            </p>
+          </div>
+          {faqCache.length > 0 && (
+            <button
+              type="button"
+              disabled={clearingFaq}
+              onClick={() => void handleClearFaqCache()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#e5e7eb] bg-white px-3 py-1.5 text-[12px] font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50 cursor-pointer transition"
+            >
+              <Trash2 className="h-3.5 w-3.5 text-rose-600" />
+              {clearingFaq ? "Clearing..." : "Clear Cache"}
+            </button>
+          )}
+        </div>
+        <div className="p-5">
+          {faqCache.length === 0 ? (
+            <p className="text-[12px] text-gray-500">
+              No cached FAQ responses yet. Entries populate automatically from verified KB-grounded turns.
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {faqCache.slice(0, 10).map((entry) => (
+                <div
+                  key={entry.id}
+                  className="rounded-lg border border-[#e5e7eb] bg-[#fbfbfc] px-3.5 py-2.5 text-[12px]"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-gray-900">{entry.canonical_question}</span>
+                    <span className="shrink-0 font-mono text-[11px] text-gray-500">
+                      {entry.hit_count} hits
+                    </span>
+                  </div>
+                  <p className="mt-1 text-gray-600">{entry.answer_text}</p>
                 </div>
               ))}
             </div>

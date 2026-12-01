@@ -50,9 +50,7 @@ async def list_suppressions(
     )
     return PaginatedResponse(
         items=[SuppressionOut.model_validate(item) for item in items],
-        meta=PaginationMeta(
-            page=page, page_size=page_size, total=total, total_pages=total_pages
-        ),
+        meta=PaginationMeta(page=page, page_size=page_size, total=total, total_pages=total_pages),
     )
 
 
@@ -168,9 +166,7 @@ async def list_callbacks(
     )
     return PaginatedResponse(
         items=[CallbackScheduleOut.model_validate(cb) for cb in items],
-        meta=PaginationMeta(
-            page=page, page_size=page_size, total=total, total_pages=total_pages
-        ),
+        meta=PaginationMeta(page=page, page_size=page_size, total=total, total_pages=total_pages),
     )
 
 
@@ -214,9 +210,7 @@ async def list_leads(
     )
     return PaginatedResponse(
         items=[LeadOut.model_validate(item) for item in items],
-        meta=PaginationMeta(
-            page=page, page_size=page_size, total=total, total_pages=total_pages
-        ),
+        meta=PaginationMeta(page=page, page_size=page_size, total=total, total_pages=total_pages),
     )
 
 

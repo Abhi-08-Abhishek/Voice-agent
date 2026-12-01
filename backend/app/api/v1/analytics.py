@@ -11,6 +11,7 @@ from app.schemas.analytics import (
     AnalyticsCampaignsOut,
     AnalyticsOverviewOut,
     AnalyticsProvidersOut,
+    AnalyticsQAOut,
 )
 from app.services.analytics_service import AnalyticsService
 
@@ -51,3 +52,12 @@ async def analytics_providers(
 ) -> AnalyticsProvidersOut:
     """Return measured unit consumption grouped by STT, LLM, TTS, and SIP providers."""
     return await AnalyticsService(session).get_providers(current_user.organization_id)
+
+
+@router.get("/qa", response_model=AnalyticsQAOut)
+async def analytics_qa(
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> AnalyticsQAOut:
+    """Return automated LLM-as-a-Judge QA scorecards across prompt versions & calls."""
+    return await AnalyticsService(session).get_qa_scorecards(current_user.organization_id)

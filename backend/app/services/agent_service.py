@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import secrets
 import uuid
 
 from sqlalchemy import select, update
@@ -13,7 +14,14 @@ from app.db.models.crm import Campaign
 from app.repositories.agent_repo import AgentRepository
 from app.repositories.identity_repo import IdentityRepository
 from app.repositories.provider_repo import ProviderRepository
-from app.schemas.agent import AgentCreate, AgentUpdate, AgentVersionConfig
+from app.schemas.agent import (
+    AgentCreate,
+    AgentUpdate,
+    AgentVersionConfig,
+    AgentWidgetConfig,
+    AgentWidgetOut,
+    AgentWidgetUpdate,
+)
 from app.services.auth_service import slugify
 
 
@@ -29,34 +37,68 @@ class AgentService:
     async def _validate_provider_refs(
         self, organization_id: uuid.UUID, config: AgentVersionConfig
     ) -> None:
-        """Ensure any referenced provider IDs belong to the caller's organization and match capabilities."""
-        checks = [
-            (config.stt_provider_id, "stt"),
-            (config.tts_provider_id, "tts"),
-            (config.llm_provider_id, "llm"),
-        ]
-        supported_capabilities = {
-            "stt": {"stt", "sarvam", "deepgram", "groq", "cartesia", "openai"},
-            "tts": {"tts", "cartesia", "sarvam", "elevenlabs", "groq", "google", "openai"},
-            "llm": {"llm", "realtime", "openai", "groq", "google", "sarvam"},
+        """Validate provider ownership and supported capabilities."""
+        if config.fallback_behavior_json.get("guardrails", {}).get(
+            "ai_moderation"
+        ) and config.llm_provider_key not in {"openai", "groq"}:
+            raise ValidationDomainError("AI moderation requires an OpenAI or Groq provider")
+        checks = [(config.llm_provider_id, "llm", config.llm_provider_key)]
+        if config.engine_mode == "cascaded":
+            checks += [
+                (config.stt_provider_id, "stt", config.stt_provider_key),
+                (config.tts_provider_id, "tts", config.tts_provider_key),
+            ]
+        capabilities = {
+            "stt": {"sarvam", "deepgram", "groq", "cartesia"},
+            "tts": {"cartesia", "sarvam", "elevenlabs", "groq", "google", "gemini"},
+            "llm": {"openai", "groq", "google", "gemini", "sarvam"},
         }
-        for provider_id, expected_category in checks:
+        for provider_id, capability, key in checks:
+            if key not in capabilities[capability]:
+                raise ValidationDomainError(f"Unsupported {capability} provider: {key}")
             if provider_id is None:
-                continue
+                raise ValidationDomainError(f"Select a saved {capability} provider configuration")
             provider = await self._provider_repo.get_provider(organization_id, provider_id)
-            if not provider:
+            if (
+                not provider
+                or not provider.is_active
+                or provider.provider_key != key
+                or provider.category
+                not in ({"llm", "realtime"} if capability == "llm" else {capability})
+            ):
                 raise ValidationDomainError(
-                    f"Referenced {expected_category} provider configuration was not found"
+                    f"The selected {capability} configuration is inactive, unavailable, "
+                    "or belongs to a different provider"
                 )
-            is_valid = (
-                provider.category == expected_category
-                or provider.provider_key in supported_capabilities.get(expected_category, set())
-                or (expected_category == "llm" and provider.category == "realtime")
+            from voice_worker.providers.errors import ProviderConfigurationError
+            from voice_worker.providers.registry import validate_provider_options
+
+            runtime_capability = (
+                "realtime"
+                if capability == "llm" and config.engine_mode == "realtime_multimodal"
+                else capability
             )
-            if not is_valid:
+            try:
+                validate_provider_options(key, runtime_capability, provider.config_json or {})
+            except ProviderConfigurationError as exc:
+                raise ValidationDomainError(str(exc)) from exc
+            if runtime_capability == "realtime" and not (provider.config_json or {}).get(
+                "chat_model"
+            ):
                 raise ValidationDomainError(
-                    f"Provider '{provider.name}' ({provider.provider_key}) does not support '{expected_category}'"
+                    "Set an explicit chat_model in the realtime provider options for "
+                    "chat and post-call processing"
                 )
+        if config.engine_mode == "realtime_multimodal" and config.llm_provider_key not in {
+            "openai",
+            "google",
+            "gemini",
+        }:
+            raise ValidationDomainError("Select a supported realtime provider")
+        if not config.voice_id or config.voice_id == "default":
+            raise ValidationDomainError("Select an explicit voice")
+        if config.tts_provider_key == "groq" and config.speaking_speed != 1:
+            raise ValidationDomainError("Groq TTS does not support a custom speaking speed")
 
     def _build_version(
         self,
@@ -110,9 +152,7 @@ class AgentService:
             organization_id, status=status, search=search, page=page, page_size=page_size
         )
 
-    async def get_agent(
-        self, organization_id: uuid.UUID, agent_id: uuid.UUID
-    ) -> Agent:
+    async def get_agent(self, organization_id: uuid.UUID, agent_id: uuid.UUID) -> Agent:
         agent = await self._repo.get_agent(organization_id, agent_id, with_active_version=True)
         if not agent:
             raise NotFoundError("Voice agent not found")
@@ -272,11 +312,12 @@ class AgentService:
         for camp in campaigns:
             if camp.status in ("running", "scheduled", "paused"):
                 raise ValidationDomainError(
-                    f"Cannot delete version v{version.version_number} because active campaign '{camp.name}' is using it."
+                    f"Cannot delete version v{version.version_number} because active campaign "
+                    f"'{camp.name}' is using it."
                 )
             camp.agent_version_id = agent.active_version_id
 
-        # Safely re-link any historical call sessions referencing this version to the agent's active version
+        # Re-link historical calls to the active version before deleting this one.
         if agent.active_version_id:
             call_stmt = (
                 update(CallSession)
@@ -322,3 +363,69 @@ class AgentService:
             resource_id=str(agent.id),
         )
         await self._session.commit()
+
+    def _to_widget_out(self, agent: Agent) -> AgentWidgetOut:
+        cfg = AgentWidgetConfig.model_validate(agent.widget_config_json or {})
+        return AgentWidgetOut(
+            agent_id=agent.id,
+            widget_enabled=bool(agent.widget_enabled),
+            widget_key=agent.widget_key,
+            config=cfg,
+        )
+
+    async def get_widget_settings(
+        self, organization_id: uuid.UUID, agent_id: uuid.UUID
+    ) -> AgentWidgetOut:
+        agent = await self._repo.get_agent(organization_id, agent_id, with_active_version=False)
+        if not agent:
+            raise NotFoundError("Voice agent not found")
+        return self._to_widget_out(agent)
+
+    async def update_widget_settings(
+        self,
+        *,
+        organization_id: uuid.UUID,
+        actor_user_id: uuid.UUID,
+        agent_id: uuid.UUID,
+        payload: AgentWidgetUpdate,
+    ) -> AgentWidgetOut:
+        agent = await self._repo.get_agent(organization_id, agent_id, with_active_version=False)
+        if not agent:
+            raise NotFoundError("Voice agent not found")
+        agent.widget_enabled = payload.widget_enabled
+        if payload.widget_enabled and not agent.widget_key:
+            agent.widget_key = f"wk_{secrets.token_urlsafe(18)}"
+        agent.widget_config_json = payload.config.model_dump()
+        self._identity_repo.add_audit_event(
+            organization_id=organization_id,
+            actor_user_id=actor_user_id,
+            action="agent.widget_update",
+            resource_type="agent",
+            resource_id=str(agent.id),
+            metadata={"widget_enabled": agent.widget_enabled, "mode": payload.config.mode},
+        )
+        await self._session.commit()
+        await self._session.refresh(agent)
+        return self._to_widget_out(agent)
+
+    async def rotate_widget_key(
+        self,
+        *,
+        organization_id: uuid.UUID,
+        actor_user_id: uuid.UUID,
+        agent_id: uuid.UUID,
+    ) -> AgentWidgetOut:
+        agent = await self._repo.get_agent(organization_id, agent_id, with_active_version=False)
+        if not agent:
+            raise NotFoundError("Voice agent not found")
+        agent.widget_key = f"wk_{secrets.token_urlsafe(18)}"
+        self._identity_repo.add_audit_event(
+            organization_id=organization_id,
+            actor_user_id=actor_user_id,
+            action="agent.widget_rotate_key",
+            resource_type="agent",
+            resource_id=str(agent.id),
+        )
+        await self._session.commit()
+        await self._session.refresh(agent)
+        return self._to_widget_out(agent)

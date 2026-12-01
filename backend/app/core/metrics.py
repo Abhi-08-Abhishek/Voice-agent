@@ -1,18 +1,9 @@
 from __future__ import annotations
 
-import re
 import threading
 from collections import defaultdict
 
-_UUID_RE = re.compile(
-    r"/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
-)
 _HISTOGRAM_BUCKETS: tuple[float, ...] = (0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0)
-
-
-def normalize_metric_path(raw_path: str) -> str:
-    """Collapse UUID path parameters to avoid unbounded cardinality in metrics."""
-    return _UUID_RE.sub("/{id}", raw_path)
 
 
 class MetricsRegistry:
@@ -33,9 +24,22 @@ class MetricsRegistry:
         status_code: int,
         duration_seconds: float,
     ) -> None:
-        norm_path = normalize_metric_path(path)
+        norm_path = path
         with self._lock:
-            self._request_counts[(method.upper(), norm_path, str(status_code))] += 1
+            method = method.upper()
+            if method not in {
+                "GET",
+                "POST",
+                "PUT",
+                "PATCH",
+                "DELETE",
+                "OPTIONS",
+                "HEAD",
+                "CONNECT",
+                "TRACE",
+            }:
+                method = "OTHER"
+            self._request_counts[(method, norm_path, str(status_code))] += 1
             self._duration_sum[norm_path] += max(0.0, duration_seconds)
             self._duration_total[norm_path] += 1
             for bound in _HISTOGRAM_BUCKETS:

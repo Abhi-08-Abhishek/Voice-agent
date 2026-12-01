@@ -2,15 +2,29 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import { AlertTriangle, CheckCircle2, ExternalLink, KeyRound, Sparkles } from "lucide-react";
+import { AlertTriangle, ExternalLink, Sparkles } from "lucide-react";
 import { apiFetch } from "@/lib/api";
+import { AGENT_BLUEPRINTS, type AgentBlueprint } from "@/lib/agentBlueprints";
 import { PROVIDER_CATALOG } from "@/lib/providerCatalog";
 import type {
+  AgentDefaults,
   AgentVersionConfig,
+  GuardrailSettings,
   PaginatedResponse,
   ProviderConfig,
   QualificationField,
 } from "@/lib/types";
+
+const DEFAULT_GUARDRAILS: GuardrailSettings = {
+  enabled: true,
+  block_prompt_injection: true,
+  sanitize_retrieved_context: true,
+  output_leak_guard: true,
+  ai_moderation: false,
+  blocked_topics: [],
+  safe_refusal_message:
+    "I can only assist with product information, scheduling, and customer support. How can I help you with that today?",
+};
 
 const DEFAULT_CONFIG: AgentVersionConfig = {
   engine_mode: "cascaded",
@@ -52,7 +66,7 @@ const DEFAULT_CONFIG: AgentVersionConfig = {
       field_type: "number",
     },
   ],
-  handoff_rules_json: { transfer_on_request: true },
+  handoff_rules_json: {},
   call_timeout_seconds: 30,
   max_duration_seconds: 900,
   fallback_behavior_json: {},
@@ -65,6 +79,7 @@ export function AgentForm({
   initialDescription = "",
   initialStatus = "draft",
   initialConfig,
+  initialProviders,
   submitLabel,
   onSubmit,
 }: {
@@ -72,6 +87,7 @@ export function AgentForm({
   initialDescription?: string;
   initialStatus?: "draft" | "active" | "paused" | "archived";
   initialConfig?: AgentVersionConfig;
+  initialProviders?: ProviderConfig[];
   submitLabel: string;
   onSubmit: (payload: {
     name: string;
@@ -80,6 +96,7 @@ export function AgentForm({
     config: AgentVersionConfig;
   }) => Promise<void>;
 }) {
+  const [workflowStageOptions, setWorkflowStageOptions] = useState<string[]>([]);
   const [tab, setTab] = useState<TabKey>("general");
   const [name, setName] = useState(initialName);
   const [description, setDescription] = useState(initialDescription);
@@ -87,6 +104,8 @@ export function AgentForm({
   const [config, setConfig] = useState<AgentVersionConfig>(() => ({
     ...DEFAULT_CONFIG,
     ...(initialConfig || {}),
+    handoff_rules_json: initialConfig?.handoff_rules_json.transfer_number
+      ? { transfer_number: initialConfig.handoff_rules_json.transfer_number } : {},
     supported_languages:
       initialConfig?.supported_languages && Array.isArray(initialConfig.supported_languages)
         ? initialConfig.supported_languages
@@ -108,7 +127,10 @@ export function AgentForm({
         ? initialConfig.speaking_speed
         : DEFAULT_CONFIG.speaking_speed,
   }));
-  const [providers, setProviders] = useState<ProviderConfig[]>([]);
+  const [blockedTopicsInput, setBlockedTopicsInput] = useState<string>(() =>
+    (initialConfig?.fallback_behavior_json?.guardrails?.blocked_topics ?? []).join(", ")
+  );
+  const [providers, setProviders] = useState<ProviderConfig[]>(initialProviders ?? []);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -116,6 +138,7 @@ export function AgentForm({
   const [customTTSModel, setCustomTTSModel] = useState(false);
   const [customTTSVoice, setCustomTTSVoice] = useState(false);
   const [customLLMModel, setCustomLLMModel] = useState(false);
+  const [selectedBlueprintId, setSelectedBlueprintId] = useState<string>("");
 
   const activeProviders = (providers || []).filter((p) => p && p.is_active);
   const configuredProviderKeys = new Set(
@@ -126,38 +149,92 @@ export function AgentForm({
 
   const matchingSTTConfigs = activeProviders.filter(
     (p) =>
-      p.category === "stt" ||
-      (p.provider_key &&
+      (p.category === "stt" && p.provider_key &&
         config.stt_provider_key &&
         p.provider_key.toLowerCase() === config.stt_provider_key.toLowerCase())
   );
   const matchingTTSConfigs = activeProviders.filter(
     (p) =>
-      p.category === "tts" ||
-      (p.provider_key &&
+      (p.category === "tts" && p.provider_key &&
         config.tts_provider_key &&
         p.provider_key.toLowerCase() === config.tts_provider_key.toLowerCase())
   );
   const matchingLLMConfigs = activeProviders.filter(
     (p) =>
-      p.category === "llm" ||
-      p.category === "realtime" ||
-      (p.provider_key &&
+      ((p.category === "llm" || p.category === "realtime") && p.provider_key &&
         config.llm_provider_key &&
         p.provider_key.toLowerCase() === config.llm_provider_key.toLowerCase())
   );
 
   useEffect(() => {
-    apiFetch<PaginatedResponse<ProviderConfig>>("/providers?page_size=100")
-      .then((res) => setProviders(res.items))
-      .catch(() => {});
-  }, []);
+    if (initialProviders) {
+      setProviders(initialProviders);
+    } else {
+      apiFetch<PaginatedResponse<ProviderConfig>>("/providers?page_size=100")
+        .then((res) => setProviders(res.items))
+        .catch((err) => setError(err instanceof Error ? err.message : "Unable to load agent configuration."));
+    }
+    {
+      apiFetch<AgentDefaults>("/agents/defaults")
+        .then((defs) => {
+          setWorkflowStageOptions(defs.workflow_stage_options);
+          if (initialConfig) return;
+          setConfig((prev) => ({
+            ...prev,
+            stt_provider_key: defs.stt_provider_key,
+            stt_model: defs.stt_model,
+            tts_provider_key: defs.tts_provider_key,
+            tts_model: defs.tts_model,
+            llm_provider_key: defs.llm_provider_key,
+            llm_model: defs.llm_model,
+            call_timeout_seconds: defs.call_timeout_seconds,
+            max_duration_seconds: defs.max_duration_seconds,
+            workflow_stages_json: defs.workflow_stages_json,
+            fallback_behavior_json: {
+              ...(prev.fallback_behavior_json || {}),
+              guardrails: prev.fallback_behavior_json?.guardrails || defs.guardrails,
+            },
+          }));
+        })
+        .catch((err) => setError(err instanceof Error ? err.message : "Unable to load agent configuration."));
+    }
+  }, [initialConfig, initialProviders]);
 
   function updateConfig<K extends keyof AgentVersionConfig>(
     key: K,
     value: AgentVersionConfig[K]
   ) {
     setConfig((prev) => ({ ...prev, [key]: value }));
+  }
+
+  const guardrails: GuardrailSettings = {
+    ...DEFAULT_GUARDRAILS,
+    ...(config.fallback_behavior_json?.guardrails || {}),
+  };
+
+  function updateGuardrails(patch: Partial<GuardrailSettings>) {
+    updateConfig("fallback_behavior_json", {
+      ...(config.fallback_behavior_json || {}),
+      guardrails: { ...guardrails, ...patch },
+    });
+  }
+
+  function applyBlueprint(bp: AgentBlueprint) {
+    setSelectedBlueprintId(bp.id);
+    if (!name.trim()) {
+      setName(bp.label);
+    }
+    if (!description.trim()) {
+      setDescription(bp.summary);
+    }
+    setConfig((prev) => ({
+      ...prev,
+      sales_objective: bp.salesObjective,
+      greeting_message: bp.greetingMessage,
+      system_instructions: bp.systemInstructions,
+      workflow_stages_json: bp.workflowStages,
+      qualification_schema_json: bp.qualificationSchema,
+    }));
   }
 
   function addQualificationField() {
@@ -191,12 +268,6 @@ export function AgentForm({
     }
   }
 
-  const sttProviders = providers.filter((p) => p.category === "stt");
-  const ttsProviders = providers.filter((p) => p.category === "tts");
-  const llmProviders = providers.filter(
-    (p) => p.category === "llm" || p.category === "realtime"
-  );
-
   const tabs: { id: TabKey; label: string }[] = [
     { id: "general", label: "General & Instructions" },
     { id: "voice", label: "Voice & AI Models" },
@@ -229,8 +300,45 @@ export function AgentForm({
         ))}
       </div>
 
+      <div className="max-h-[480px] overflow-y-auto overscroll-contain rounded-xl border border-[#e5e7eb] bg-white">
       {tab === "general" && (
-        <div className="grid grid-cols-1 gap-5 rounded-xl border border-slate-200 bg-white p-6">
+        <div className="grid grid-cols-1 gap-5 p-6">
+          <div className="rounded-lg border border-[#e5e7eb] bg-[#fbfbfc] p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+              <div>
+                <p className="text-[12.5px] font-semibold text-gray-900">Business Blueprint Presets</p>
+                <p className="text-[11.5px] text-gray-500">
+                  Start from an industry workflow template and customize instructions, stages, or fields below.
+                </p>
+              </div>
+              {selectedBlueprintId && (
+                <span className="rounded-full bg-black px-2.5 py-0.5 text-[10.5px] font-medium text-white">
+                  Applied
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
+              {AGENT_BLUEPRINTS.map((bp) => {
+                const isSelected = selectedBlueprintId === bp.id;
+                return (
+                  <button
+                    key={bp.id}
+                    type="button"
+                    onClick={() => applyBlueprint(bp)}
+                    className={`rounded-lg border p-2.5 text-left transition cursor-pointer ${
+                      isSelected
+                        ? "border-black bg-white shadow-2xs"
+                        : "border-[#e5e7eb] bg-white hover:border-gray-400"
+                    }`}
+                  >
+                    <p className="text-[12px] font-semibold text-gray-900">{bp.label}</p>
+                    <p className="mt-1 text-[11px] text-gray-500 line-clamp-2">{bp.summary}</p>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
             <div className="md:col-span-2">
               <label className="block text-sm font-medium text-slate-700">Agent Name</label>
@@ -331,7 +439,7 @@ export function AgentForm({
       )}
 
       {tab === "voice" && (
-        <div className="grid grid-cols-1 gap-5 rounded-xl border border-slate-200 bg-white p-6 md:grid-cols-2">
+        <div className="grid grid-cols-1 gap-5 p-6 md:grid-cols-2">
           <div className="md:col-span-2">
             <label className="block text-sm font-medium text-slate-700">Engine Mode</label>
             <select
@@ -371,7 +479,7 @@ export function AgentForm({
                     const cat = PROVIDER_CATALOG[key];
                     updateConfig("stt_provider_key", key);
                     const matching = providers.find(
-                      (p) => p.provider_key?.toLowerCase() === key.toLowerCase() && p.is_active
+                      (p) => p.category === "stt" && p.provider_key?.toLowerCase() === key.toLowerCase() && p.is_active
                     );
                     updateConfig("stt_provider_id", matching ? matching.id : null);
                     if (cat?.sttModels?.[0]) {
@@ -501,7 +609,7 @@ export function AgentForm({
                     const cat = PROVIDER_CATALOG[key];
                     updateConfig("tts_provider_key", key);
                     const matching = providers.find(
-                      (p) => p.provider_key?.toLowerCase() === key.toLowerCase() && p.is_active
+                      (p) => p.category === "tts" && p.provider_key?.toLowerCase() === key.toLowerCase() && p.is_active
                     );
                     updateConfig("tts_provider_id", matching ? matching.id : null);
                     if (cat?.ttsModels?.[0]) {
@@ -718,7 +826,7 @@ export function AgentForm({
                     const cat = PROVIDER_CATALOG[key];
                     updateConfig("llm_provider_key", key);
                     const matching = providers.find(
-                      (p) => p.provider_key?.toLowerCase() === key.toLowerCase() && p.is_active
+                      (p) => p.category === "llm" && p.provider_key?.toLowerCase() === key.toLowerCase() && p.is_active
                     );
                     updateConfig("llm_provider_id", matching ? matching.id : null);
                     if (cat?.llmModels?.[0]) {
@@ -997,7 +1105,7 @@ export function AgentForm({
       )}
 
       {tab === "workflow" && (
-        <div className="space-y-6 rounded-xl border border-slate-200 bg-white p-6">
+        <div className="space-y-6 p-6">
           <div>
             <h3 className="text-sm font-semibold text-slate-900">Sales Workflow Stages</h3>
             <p className="text-xs text-slate-500">
@@ -1006,8 +1114,7 @@ export function AgentForm({
             <div className="mt-3 space-y-2">
               {config.workflow_stages_json.map((st, idx) => (
                 <div key={`${st.stage}-${idx}`} className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                  <input
-                    type="text"
+                  <select
                     value={st.stage}
                     onChange={(e) => {
                       const next = [...config.workflow_stages_json];
@@ -1015,7 +1122,9 @@ export function AgentForm({
                       updateConfig("workflow_stages_json", next);
                     }}
                     className="rounded-lg border border-slate-300 px-3 py-1.5 font-mono text-xs"
-                  />
+                  >
+                    {workflowStageOptions.map((stage) => <option key={stage} value={stage}>{stage}</option>)}
+                  </select>
                   <input
                     type="text"
                     value={st.goal}
@@ -1091,35 +1200,160 @@ export function AgentForm({
       )}
 
       {tab === "advanced" && (
-        <div className="grid grid-cols-1 gap-5 rounded-xl border border-slate-200 bg-white p-6 md:grid-cols-2">
-          <div>
-            <label className="block text-sm font-medium text-slate-700">
-              Silence / Away Timeout (seconds)
-            </label>
+        <div className="space-y-6 p-6">
+          <label className="block text-sm font-medium text-slate-700">
+            Human transfer destination
             <input
-              type="number"
-              min={5}
-              max={120}
-              value={config.call_timeout_seconds}
-              onChange={(e) => updateConfig("call_timeout_seconds", Number(e.target.value))}
+              type="text"
+              value={String(config.handoff_rules_json.transfer_number ?? "")}
+              onChange={(e) => updateConfig("handoff_rules_json", { transfer_number: e.target.value })}
+              placeholder="E.164 phone number or SIP URI"
               className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
             />
+          </label>
+          <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+            <div>
+              <label className="block text-sm font-medium text-slate-700">
+                Silence / Away Timeout (seconds)
+              </label>
+              <input
+                type="number"
+                min={5}
+                max={120}
+                value={config.call_timeout_seconds}
+                onChange={(e) => updateConfig("call_timeout_seconds", Number(e.target.value))}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-700">
+                Max Conversation Duration (seconds)
+              </label>
+              <input
+                type="number"
+                min={60}
+                max={3600}
+                value={config.max_duration_seconds}
+                onChange={(e) => updateConfig("max_duration_seconds", Number(e.target.value))}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
           </div>
-          <div>
-            <label className="block text-sm font-medium text-slate-700">
-              Max Conversation Duration (seconds)
-            </label>
-            <input
-              type="number"
-              min={60}
-              max={3600}
-              value={config.max_duration_seconds}
-              onChange={(e) => updateConfig("max_duration_seconds", Number(e.target.value))}
-              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            />
+
+          <div className="border-t border-slate-200 pt-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">Safety &amp; Guardrails</h3>
+                <p className="text-xs text-slate-500">
+                  Protects both Chat and Voice against prompt injection, prompt/secret leaks, and off-policy topics.
+                </p>
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={guardrails.enabled}
+                  onChange={(e) => updateGuardrails({ enabled: e.target.checked })}
+                  className="h-4 w-4 rounded border-slate-300 accent-black"
+                />
+                Enabled
+              </label>
+            </div>
+
+            {guardrails.enabled && (
+              <div className="space-y-4 rounded-xl border border-slate-200 bg-slate-50/60 p-4">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <label className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={guardrails.block_prompt_injection}
+                      onChange={(e) => updateGuardrails({ block_prompt_injection: e.target.checked })}
+                      className="mt-0.5 h-4 w-4 rounded border-slate-300 accent-black"
+                    />
+                    <span>
+                      <strong className="block text-slate-900">Prompt-Injection &amp; Jailbreak Shield</strong>
+                      Blocks instruction overrides &amp; role-tag spoofing pre-LLM.
+                    </span>
+                  </label>
+                  <label className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={guardrails.output_leak_guard}
+                      onChange={(e) => updateGuardrails({ output_leak_guard: e.target.checked })}
+                      className="mt-0.5 h-4 w-4 rounded border-slate-300 accent-black"
+                    />
+                    <span>
+                      <strong className="block text-slate-900">Output Prompt &amp; Secret Leak Guard</strong>
+                      Prevents leaking system instructions or API keys/tokens.
+                    </span>
+                  </label>
+                  <label className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={guardrails.sanitize_retrieved_context}
+                      onChange={(e) =>
+                        updateGuardrails({ sanitize_retrieved_context: e.target.checked })
+                      }
+                      className="mt-0.5 h-4 w-4 rounded border-slate-300 accent-black"
+                    />
+                    <span>
+                      <strong className="block text-slate-900">Sanitize KB &amp; Tool Outputs</strong>
+                      Isolates retrieved docs &amp; MCP/Composio text in passive data tags.
+                    </span>
+                  </label>
+                  <label className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={guardrails.ai_moderation}
+                      onChange={(e) => updateGuardrails({ ai_moderation: e.target.checked })}
+                      className="mt-0.5 h-4 w-4 rounded border-slate-300 accent-black"
+                    />
+                    <span>
+                      <strong className="block text-slate-900">AI Moderation Classifier</strong>
+                      Runs org OpenAI Moderation / LLM safety check (adds latency).
+                    </span>
+                  </label>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Blocked Topics / Phrases (comma-separated)
+                  </label>
+                  <input
+                    type="text"
+                    value={blockedTopicsInput}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      setBlockedTopicsInput(raw);
+                      updateGuardrails({
+                        blocked_topics: raw
+                          .split(",")
+                          .map((s) => s.trim())
+                          .filter(Boolean),
+                      });
+                    }}
+                    placeholder="e.g. competitor discount guarantee, crypto advice, legal advice"
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Safe Refusal Message
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={guardrails.safe_refusal_message}
+                    onChange={(e) => updateGuardrails({ safe_refusal_message: e.target.value })}
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
+
+      </div>
 
       <div className="flex justify-end">
         <button

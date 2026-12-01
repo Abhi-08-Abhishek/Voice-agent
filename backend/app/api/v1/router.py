@@ -14,6 +14,7 @@ from app.api.v1 import (
     leads,
     memory,
     providers,
+    public_widget,
     sandbox,
     tools,
     webhooks,
@@ -26,6 +27,7 @@ api_v1_router.include_router(auth.router)
 api_v1_router.include_router(providers.router)
 api_v1_router.include_router(integrations.router)
 api_v1_router.include_router(agents.router)
+api_v1_router.include_router(public_widget.router)
 api_v1_router.include_router(sandbox.router)
 api_v1_router.include_router(calls.router)
 api_v1_router.include_router(leads.router)

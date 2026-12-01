@@ -24,7 +24,12 @@ from app.db.models.crm import (
     SuppressionEntry,
 )
 from app.db.models.identity import AuditEvent, Organization, User
-from app.db.models.knowledge import KnowledgeChunk, KnowledgeDocument, KnowledgeSource
+from app.db.models.knowledge import (
+    FaqCacheEntry,
+    KnowledgeChunk,
+    KnowledgeDocument,
+    KnowledgeSource,
+)
 from app.db.models.memory import (
     LeadMemoryDeal,
     LeadMemoryEpisodic,
@@ -50,6 +55,7 @@ __all__ = [
     "Campaign",
     "CampaignLead",
     "ConsentRecord",
+    "FaqCacheEntry",
     "KnowledgeChunk",
     "KnowledgeDocument",
     "KnowledgeSource",

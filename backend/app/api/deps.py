@@ -7,12 +7,13 @@ from typing import Any
 
 from fastapi import Depends
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agent_core.constants import DEFAULT_TIMEZONE
 from app.core.clerk import fetch_clerk_user_profile, verify_clerk_token
 from app.core.config import Settings, get_settings
 from app.core.exceptions import ForbiddenError, UnauthorizedError
-from app.core.security import decode_token
 from app.db.models.identity import Organization, User
 from app.db.session import get_db_session
 from app.repositories.identity_repo import IdentityRepository
@@ -35,7 +36,7 @@ async def get_current_user(
     session: AsyncSession = Depends(get_db_session),
     settings: Settings = Depends(get_settings),
 ) -> User:
-    """Authenticate Bearer JWT (Clerk RS256 or Legacy HS256) and return active tenant-scoped user."""
+    """Authenticate Clerk and return an active tenant-scoped user."""
     if not credentials or credentials.scheme.lower() != "bearer":
         raise UnauthorizedError("Authentication credentials were not provided")
 
@@ -55,55 +56,44 @@ async def get_current_user(
 
         if not user:
             # First-time login: JIT Provision Dedicated Organization (Tier 1 Tenant Isolation)
-            logger.info(f"Provisioning dedicated tenant organization for Clerk user {clerk_user_id}")
+            logger.info(
+                f"Provisioning dedicated tenant organization for Clerk user {clerk_user_id}"
+            )
             profile = await fetch_clerk_user_profile(clerk_user_id)
 
             email_list = profile.get("email_addresses", [])
             primary_email_id = profile.get("primary_email_address_id")
-            email = None
-            for e in email_list:
-                if e.get("id") == primary_email_id:
-                    email = e.get("email_address")
-                    break
-            if not email and email_list:
-                email = email_list[0].get("email_address")
-            if not email:
-                email = clerk_claims.get("email") or f"{clerk_user_id}@clerk.user"
+            primary_email = next(
+                (item for item in email_list if item.get("id") == primary_email_id), None
+            )
+            if (
+                not primary_email
+                or primary_email.get("verification", {}).get("status") != "verified"
+                or not primary_email.get("email_address")
+            ):
+                raise ForbiddenError("Verify your primary email before creating a workspace")
+            email = primary_email["email_address"].strip().lower()
 
             first_name = profile.get("first_name") or ""
             last_name = profile.get("last_name") or ""
-            full_name = f"{first_name} {last_name}".strip() or clerk_claims.get("name") or "Workspace Admin"
+            full_name = (
+                f"{first_name} {last_name}".strip() or clerk_claims.get("name") or "Workspace Admin"
+            )
 
             # Check if user already exists by email
             existing_user = await repo.get_user_by_email(email)
             if existing_user:
-                existing_user.clerk_user_id = clerk_user_id
-                user = existing_user
-                await session.commit()
-                await session.refresh(user)
+                raise ForbiddenError(
+                    "This email belongs to an existing account. Sign in with its linked identity."
+                )
             else:
-                # Check if there is an existing unowned organization to claim (e.g. from initial setup)
-                from sqlalchemy import select
-                unowned_org_stmt = select(Organization).where(~Organization.users.any())
-                unowned_org = (await session.execute(unowned_org_stmt)).scalars().first()
-
-                if unowned_org:
-                    target_org = unowned_org
-                    target_org.name = f"{full_name}'s Workspace"
-                    await session.flush()
-                else:
-                    # Create dedicated private tenant Organization (Tier 1 Tenant Isolation)
-                    slug_suffix = uuid.uuid4().hex[:8]
-                    target_org = Organization(
-                        name=f"{full_name}'s Workspace",
-                        slug=f"org-{slug_suffix}",
-                        plan_tier="starter",
-                        default_timezone="Asia/Kolkata",
-                        data_retention_days=180,
-                        is_active=True,
-                    )
-                    repo.add_organization(target_org)
-                    await session.flush()
+                target_org = Organization(
+                    name=f"{full_name}'s Workspace",
+                    slug=f"org-{uuid.uuid4().hex}",
+                    default_timezone=DEFAULT_TIMEZONE,
+                )
+                repo.add_organization(target_org)
+                await session.flush()
 
                 # Create owner user linked to this dedicated organization
                 new_user = User(
@@ -123,9 +113,18 @@ async def get_current_user(
                     resource_id=str(target_org.id),
                     metadata={"clerk_user_id": clerk_user_id, "email": email},
                 )
-                await session.commit()
-                await session.refresh(new_user)
-                user = new_user
+                try:
+                    await session.commit()
+                    await session.refresh(new_user)
+                    user = new_user
+                except IntegrityError:
+                    await session.rollback()
+                    user = await repo.get_user_by_clerk_id(clerk_user_id)
+                    if user is None:
+                        raise ForbiddenError(
+                            "This account could not be provisioned; sign in with its linked "
+                            "identity"
+                        ) from None
 
         if not user or not user.is_active:
             raise UnauthorizedError("User account is inactive or disabled")
@@ -136,30 +135,7 @@ async def get_current_user(
 
         return user
 
-    # 2. Fallback: Internal / Legacy HS256 Token Verification
-    claims = decode_token(
-        token,
-        secret_key=settings.jwt_secret_key,
-        algorithm=settings.jwt_algorithm,
-        issuer=settings.jwt_issuer,
-        expected_type="access",
-    )
-
-    try:
-        user_id = uuid.UUID(claims["sub"])
-        org_id = uuid.UUID(claims["org_id"])
-    except (KeyError, ValueError) as exc:
-        raise UnauthorizedError("Malformed authentication claims") from exc
-
-    user = await repo.get_user_by_id(user_id)
-    if not user or not user.is_active or user.organization_id != org_id:
-        raise UnauthorizedError("User account is inactive or unavailable")
-
-    org = await repo.get_organization_by_id(org_id)
-    if not org or not org.is_active:
-        raise ForbiddenError("Organization is inactive")
-
-    return user
+    raise UnauthorizedError("A valid Clerk session is required")
 
 
 def require_roles(

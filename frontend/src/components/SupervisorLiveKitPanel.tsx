@@ -10,6 +10,7 @@ import {
 import "@livekit/components-styles";
 import { Headphones, MessageSquare, ShieldAlert, UserCheck } from "lucide-react";
 import { apiFetch } from "@/lib/api";
+import { VOICE_AUDIO_CAPTURE_OPTIONS, VOICE_ROOM_OPTIONS } from "@/lib/livekit";
 
 interface SupervisorLiveKitPanelProps {
   session: {
@@ -154,8 +155,9 @@ export function SupervisorLiveKitPanel({
       token={session.token}
       serverUrl={session.url}
       connect={true}
-      audio={true}
+      audio={VOICE_AUDIO_CAPTURE_OPTIONS}
       video={false}
+      options={VOICE_ROOM_OPTIONS}
       onDisconnected={onDisconnected}
       onError={(err) => {
         console.warn("Supervisor LiveKit Room Notice:", err);

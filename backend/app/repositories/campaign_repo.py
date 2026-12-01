@@ -50,9 +50,7 @@ class CampaignRepository:
 
     async def list_running_campaigns(self) -> list[Campaign]:
         stmt = (
-            select(Campaign)
-            .where(Campaign.status == "running")
-            .order_by(Campaign.updated_at.asc())
+            select(Campaign).where(Campaign.status == "running").order_by(Campaign.updated_at.asc())
         )
         return list((await self._session.execute(stmt)).scalars().all())
 
@@ -141,6 +139,7 @@ class CampaignRepository:
             )
             .order_by(CampaignLead.attempt_count.asc(), CampaignLead.created_at.asc())
             .limit(limit)
+            .with_for_update(skip_locked=True, of=CampaignLead)
         )
         rows = (await self._session.execute(stmt)).all()
         return [(row[0], row[1]) for row in rows]

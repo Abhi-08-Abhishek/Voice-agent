@@ -128,9 +128,23 @@ class LeadRepository:
     async def get_suppression(
         self, organization_id: uuid.UUID, phone_e164: str
     ) -> SuppressionEntry | None:
-        stmt = select(SuppressionEntry).where(
-            SuppressionEntry.organization_id == organization_id,
-            SuppressionEntry.phone_e164 == phone_e164,
+        import hashlib
+
+        from app.core.config import get_settings
+        from app.core.security import suppression_digest
+
+        digest = suppression_digest(
+            phone_e164, organization_id, get_settings().suppression_hash_key
+        )
+        legacy = "sha256:" + hashlib.sha256(phone_e164.encode()).hexdigest()[:24]
+        stmt = (
+            select(SuppressionEntry)
+            .where(
+                SuppressionEntry.organization_id == organization_id,
+                SuppressionEntry.phone_e164.in_([phone_e164, digest, legacy]),
+            )
+            .order_by(SuppressionEntry.suppressed_at.desc())
+            .limit(1)
         )
         return (await self._session.execute(stmt)).scalar_one_or_none()
 
@@ -184,9 +198,7 @@ class LeadRepository:
     async def delete_suppression(self, entry: SuppressionEntry) -> None:
         await self._session.delete(entry)
 
-    async def list_existing_phones(
-        self, organization_id: uuid.UUID, phones: list[str]
-    ) -> set[str]:
+    async def list_existing_phones(self, organization_id: uuid.UUID, phones: list[str]) -> set[str]:
         if not phones:
             return set()
         stmt = select(Lead.phone_e164).where(

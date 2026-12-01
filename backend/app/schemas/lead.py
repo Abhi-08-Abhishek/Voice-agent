@@ -6,6 +6,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
+from app.schemas.common import CallingHours, TimezoneName
+
 E164_REGEX = r"^\+[1-9][0-9]{6,14}$"
 SuppressionReason = Literal[
     "user_voice_opt_out",
@@ -23,7 +25,7 @@ class LeadCreate(BaseModel):
     email: EmailStr | None = None
     company: str | None = Field(default=None, max_length=200)
     preferred_language: str = Field(default="en", max_length=32)
-    timezone: str = Field(default="Asia/Kolkata", max_length=64)
+    timezone: TimezoneName | None = Field(default=None, max_length=64)
     status: str = Field(default="new", max_length=64)
     external_crm_id: str | None = Field(default=None, max_length=160)
     custom_fields_json: dict[str, Any] = Field(default_factory=dict)
@@ -40,7 +42,7 @@ class LeadUpdate(BaseModel):
     email: EmailStr | None = None
     company: str | None = Field(default=None, max_length=200)
     preferred_language: str | None = Field(default=None, max_length=32)
-    timezone: str | None = Field(default=None, max_length=64)
+    timezone: TimezoneName | None = Field(default=None, max_length=64)
     status: str | None = Field(default=None, max_length=64)
     custom_fields_json: dict[str, Any] | None = None
     notes: str | None = None
@@ -119,7 +121,7 @@ class ComplianceCheckRequest(BaseModel):
     lead_id: uuid.UUID | None = None
     telephony_trunk_id: uuid.UUID | None = None
     call_type: CallComplianceType = "promotional_140"
-    calling_hours_json: dict[str, Any] = Field(default_factory=dict)
+    calling_hours_json: CallingHours = Field(default_factory=dict)
     bypass_calling_hours: bool = False
 
 
@@ -153,7 +155,7 @@ class LeadImportResultOut(BaseModel):
 
 class CallbackScheduleCreate(BaseModel):
     scheduled_for: datetime
-    timezone: str = Field(default="Asia/Kolkata", max_length=64)
+    timezone: TimezoneName | None = Field(default=None, max_length=64)
     notes: str | None = None
     campaign_id: uuid.UUID | None = None
     source_call_id: uuid.UUID | None = None
@@ -161,7 +163,7 @@ class CallbackScheduleCreate(BaseModel):
 
 class CallbackScheduleUpdate(BaseModel):
     scheduled_for: datetime | None = None
-    timezone: str | None = Field(default=None, max_length=64)
+    timezone: TimezoneName | None = Field(default=None, max_length=64)
     notes: str | None = None
     status: Literal["pending", "completed", "cancelled", "missed"] | None = None
 
@@ -184,7 +186,7 @@ class CallbackScheduleOut(BaseModel):
 
 class LeadErasureRequest(BaseModel):
     reason: str = Field(default="dpdp_user_request", min_length=2, max_length=120)
-    preserve_suppression_hash: bool = False
+    preserve_suppression_hash: Literal[True] = True
 
 
 class LeadErasureResultOut(BaseModel):
@@ -193,6 +195,7 @@ class LeadErasureResultOut(BaseModel):
     anonymized_calls: int
     redacted_transcripts: int
     deleted_recordings: int
+    pending_recording_deletions: int = 0
     redacted_consents: int
     cancelled_callbacks: int
     suppressions_processed: int

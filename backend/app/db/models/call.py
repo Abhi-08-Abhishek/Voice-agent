@@ -109,7 +109,7 @@ class CallSession(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     language_detected: Mapped[str | None] = mapped_column(String(32), nullable=True)
     current_stage: Mapped[str] = mapped_column(String(64), default="INTRODUCTION", nullable=False)
     status: Mapped[str] = mapped_column(String(32), default="initiated", nullable=False)
-    termination_reason: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    termination_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     started_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, nullable=False
     )
@@ -122,9 +122,7 @@ class TranscriptSegment(Base, UUIDPrimaryKeyMixin):
     """Speaker-separated transcript segment for a call session."""
 
     __tablename__ = "transcript_segments"
-    __table_args__ = (
-        Index("ix_transcripts_call_seq", "call_session_id", "sequence_num"),
-    )
+    __table_args__ = (Index("ix_transcripts_call_seq", "call_session_id", "sequence_num"),)
 
     call_session_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
@@ -172,10 +170,8 @@ class CallRecording(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     format: Mapped[str] = mapped_column(String(16), default="ogg", nullable=False)
     duration_seconds: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     size_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    is_encrypted: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    retention_until: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
+    is_encrypted: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    retention_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
@@ -201,9 +197,10 @@ class CallOutcome(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     objections_json: Mapped[list[str]] = mapped_column(JSONType, default=list, nullable=False)
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     next_step: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    follow_up_date: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
+    follow_up_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    qa_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    qa_rubric_json: Mapped[dict[str, Any] | None] = mapped_column(JSONType, nullable=True)
+    qa_evaluated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class CallQualification(Base, UUIDPrimaryKeyMixin, TimestampMixin):
@@ -232,9 +229,7 @@ class ToolExecution(Base, UUIDPrimaryKeyMixin):
     """Audited MCP / CRM / internal tool call log."""
 
     __tablename__ = "tool_executions"
-    __table_args__ = (
-        Index("ix_tool_exec_call", "call_session_id", "executed_at"),
-    )
+    __table_args__ = (Index("ix_tool_exec_call", "call_session_id", "executed_at"),)
 
     call_session_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
@@ -287,7 +282,7 @@ class CallUsageMetric(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     sip_minutes: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     p50_turn_latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     p95_turn_latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    measured_cost_usd: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    measured_cost_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
     cost_is_estimated: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
 
@@ -295,9 +290,7 @@ class CallAppointment(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     """Scheduled appointment/demo booked during a live call session."""
 
     __tablename__ = "call_appointments"
-    __table_args__ = (
-        Index("ix_call_appt_org", "organization_id", "scheduled_start"),
-    )
+    __table_args__ = (Index("ix_call_appt_org", "organization_id", "scheduled_start"),)
 
     call_session_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
@@ -324,7 +317,9 @@ class CallAppointment(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     timezone: Mapped[str] = mapped_column(String(64), default="Asia/Kolkata", nullable=False)
     meeting_title: Mapped[str] = mapped_column(String(255), nullable=False)
     meeting_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
-    calendar_provider: Mapped[str] = mapped_column(String(32), default="google_calendar", nullable=False)
+    calendar_provider: Mapped[str] = mapped_column(
+        String(32), default="google_calendar", nullable=False
+    )
     external_event_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     status: Mapped[str] = mapped_column(String(32), default="confirmed", nullable=False)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)

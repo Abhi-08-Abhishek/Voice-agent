@@ -41,9 +41,7 @@ class ProviderRepository:
         )
         return (await self._session.execute(stmt)).scalar_one_or_none()
 
-    async def clear_default_for_category(
-        self, organization_id: uuid.UUID, category: str
-    ) -> None:
+    async def clear_default_for_category(self, organization_id: uuid.UUID, category: str) -> None:
         stmt = (
             update(ProviderConfiguration)
             .where(
@@ -92,9 +90,7 @@ class ProviderRepository:
     async def delete_trunk(self, trunk: TelephonyTrunk) -> None:
         await self._session.delete(trunk)
 
-    async def get_default_outbound_trunk(
-        self, organization_id: uuid.UUID
-    ) -> TelephonyTrunk | None:
+    async def get_default_outbound_trunk(self, organization_id: uuid.UUID) -> TelephonyTrunk | None:
         stmt = (
             select(TelephonyTrunk)
             .where(
@@ -112,27 +108,37 @@ class ProviderRepository:
         *,
         livekit_trunk_id: str | None = None,
         called_number: str | None = None,
+        trunk_id: uuid.UUID | None = None,
     ) -> TelephonyTrunk | None:
-        """Resolve an active inbound trunk from LiveKit SIP webhook identifiers."""
-        if livekit_trunk_id:
-            stmt = select(TelephonyTrunk).where(
+        from sqlalchemy import or_
+
+        from app.core.exceptions import ValidationDomainError
+        from app.db.models.identity import Organization
+
+        stmt = (
+            select(TelephonyTrunk)
+            .join(Organization)
+            .where(
+                Organization.is_active.is_(True),
                 TelephonyTrunk.is_active.is_(True),
                 TelephonyTrunk.direction.in_(["inbound", "both"]),
-                TelephonyTrunk.livekit_trunk_id == livekit_trunk_id,
             )
-            match = (await self._session.execute(stmt)).scalar_one_or_none()
-            if match:
-                return match
-        if called_number:
-            stmt = (
-                select(TelephonyTrunk)
-                .where(
-                    TelephonyTrunk.is_active.is_(True),
-                    TelephonyTrunk.direction.in_(["inbound", "both"]),
-                    TelephonyTrunk.caller_id == called_number,
+        )
+        if trunk_id:
+            stmt = stmt.where(TelephonyTrunk.id == trunk_id)
+        elif livekit_trunk_id:
+            stmt = stmt.where(
+                or_(
+                    TelephonyTrunk.livekit_trunk_id == livekit_trunk_id,
+                    TelephonyTrunk.config_json["livekit_inbound_trunk_id"].as_string()
+                    == livekit_trunk_id,
                 )
-                .order_by(TelephonyTrunk.created_at.desc())
-                .limit(1)
             )
-            return (await self._session.execute(stmt)).scalar_one_or_none()
-        return None
+        elif called_number:
+            stmt = stmt.where(TelephonyTrunk.caller_id == called_number)
+        else:
+            return None
+        matches = list((await self._session.scalars(stmt.limit(2))).all())
+        if len(matches) > 1:
+            raise ValidationDomainError("Inbound SIP identifiers match multiple trunks")
+        return matches[0] if matches else None

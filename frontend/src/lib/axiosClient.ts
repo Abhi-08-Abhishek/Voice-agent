@@ -11,8 +11,9 @@ declare global {
   }
 }
 
-export const API_BASE =
-  process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:9000/api/v1";
+const apiBase = process.env.NEXT_PUBLIC_API_BASE_URL;
+if (!apiBase) throw new Error("NEXT_PUBLIC_API_BASE_URL is required");
+export const API_BASE = apiBase.replace(/\/$/, "");
 
 /**
  * Retrieve active authentication token from Clerk session or Clerk __session cookie.

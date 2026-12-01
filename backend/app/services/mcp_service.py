@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import uuid
 from typing import Any
-from urllib.parse import urlparse
 
 import httpx2
 from mcp import ClientSession
@@ -11,6 +10,7 @@ from mcp.client.sse import sse_client
 from mcp.client.streamable_http import streamable_http_client
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agent_core.mcp_helpers import resolve_mcp_connection_details
 from app.core.config import Settings
 from app.core.exceptions import AppError, NotFoundError, ValidationDomainError
 from app.core.security import SecretCipher
@@ -29,47 +29,11 @@ from app.schemas.tool import (
 def _resolve_mcp_connection_details(
     creds: dict[str, Any], config_json: dict[str, Any], category: str = "mcp"
 ) -> tuple[str, dict[str, str], str]:
-    if category == "composio":
-        endpoint_url = "https://connect.composio.dev/mcp"
-        key = str(creds.get("api_key") or creds.get("key") or "").strip()
-        headers = {
-            "x-consumer-api-key": key,
-            "Accept": "application/json, text/event-stream",
-        }
-        transport = "streamable_http"
-        return endpoint_url, headers, transport
-
-    endpoint_url = str(creds.get("endpoint_url") or config_json.get("endpoint_url") or "").strip()
-    if not endpoint_url:
-        raise ValidationDomainError(
-            "MCP provider configuration is missing 'endpoint_url' credential/config"
-        )
-
-    parsed = urlparse(endpoint_url)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        raise ValidationDomainError("MCP endpoint_url must be a valid http(s) URL")
-
-    headers: dict[str, str] = {}
-    if isinstance(creds.get("headers"), dict):
-        for k, v in creds["headers"].items():
-            headers[str(k)] = str(v)
-
-    token = str(creds.get("api_key") or creds.get("bearer_token") or "").strip()
-    if token and "authorization" not in {k.lower() for k in headers}:
-        headers["Authorization"] = f"Bearer {token}"
-
-    if "accept" not in {k.lower() for k in headers}:
-        headers["Accept"] = "application/json, text/event-stream"
-
-    configured_transport = str(config_json.get("transport") or "auto").lower()
-    if configured_transport in {"streamable_http", "sse"}:
-        transport = configured_transport
-    elif parsed.path.lower().rstrip("/").endswith("/mcp"):
-        transport = "streamable_http"
-    else:
-        transport = "sse"
-
-    return endpoint_url, headers, transport
+    try:
+        spec = resolve_mcp_connection_details(creds, config_json, category=category)
+    except ValueError as exc:
+        raise ValidationDomainError(str(exc)) from exc
+    return spec.endpoint_url, spec.headers, spec.transport
 
 
 class McpIntegrationService:
@@ -91,56 +55,62 @@ class McpIntegrationService:
             raise NotFoundError("Active MCP provider configuration not found")
         if provider.category not in {"mcp", "crm", "composio"}:
             raise ValidationDomainError(
-                f"Provider '{provider.name}' is category '{provider.category}', expected 'mcp' or 'composio'"
+                f"Provider '{provider.name}' is category '{provider.category}', expected 'mcp' "
+                f"or 'composio'"
             )
 
         creds = self._cipher.decrypt_dict(provider.encrypted_credentials)
-        endpoint_url, headers, transport = _resolve_mcp_connection_details(
-            creds, provider.config_json or {}, category=provider.category
-        )
-        timeout_sec = float((provider.config_json or {}).get("timeout_seconds", 8.0))
+        token = str(creds.get("api_key") or "")
+        from agent_core.mcp_helpers import is_composio_consumer_key
 
-        try:
-            tools = await asyncio.wait_for(
-                self._fetch_remote_tools(
-                    endpoint_url=endpoint_url,
-                    headers=headers,
-                    transport=transport,
-                    timeout_sec=timeout_sec,
-                ),
-                timeout=timeout_sec + 2.0,
+        if provider.category == "composio" and not is_composio_consumer_key(token):
+            from importlib import import_module
+
+            module = await asyncio.to_thread(import_module, "composio")
+            toolset = await asyncio.to_thread(
+                module.ComposioToolSet, api_key=token, entity_id=str(organization_id)
             )
-        except Exception as exc:
-            raise AppError(
-                f"Unable to connect to MCP server '{provider.name}' ({transport}): {exc}",
-                error_code="mcp_connection_error",
-                status_code=502,
-            ) from exc
-
-        if provider.category == "composio":
+            accounts = await asyncio.to_thread(toolset.get_connected_accounts)
+            apps = sorted(
+                {
+                    account.appName.lower()
+                    for account in accounts
+                    if str(account.status).upper() == "ACTIVE"
+                }
+            )
+            actions = await asyncio.to_thread(toolset.get_action_schemas, apps=apps) if apps else []
+            tools = [
+                McpDiscoveredToolOut(
+                    name=action.name,
+                    description=action.description,
+                    input_schema=action.parameters
+                    if isinstance(action.parameters, dict)
+                    else action.parameters.model_dump(),
+                )
+                for action in actions
+            ]
+            transport = "sdk"
+        else:
+            endpoint_url, headers, transport = _resolve_mcp_connection_details(
+                creds, provider.config_json or {}, category=provider.category
+            )
+            timeout_sec = float((provider.config_json or {}).get("timeout_seconds", 8.0))
             try:
-                from app.services.composio_service import ComposioService
-
-                comp_service = ComposioService(self._session, self._settings)
-                comp_status = await comp_service.get_status(organization_id)
-                for acc in comp_status.get("connected_accounts", []):
-                    if str(acc.get("status", "")).upper() == "ACTIVE":
-                        app_name = str(acc.get("app_name", "")).lower()
-                        display_name = {
-                            "googlecalendar": "Google Calendar Integration",
-                            "googledrive": "Google Drive Search & Access",
-                            "googlesheets": "Google Sheets Lead & Data Logger",
-                            "office365": "Microsoft 365 Workbooks & Outlook",
-                        }.get(app_name, f"{app_name.capitalize()} Integration")
-                        tools.append(
-                            McpDiscoveredToolOut(
-                                name=app_name,
-                                description=f"Connected workspace app: {display_name}",
-                                input_schema={"type": "object", "properties": {}},
-                            )
-                        )
-            except Exception:
-                pass
+                tools = await asyncio.wait_for(
+                    self._fetch_remote_tools(
+                        endpoint_url=endpoint_url,
+                        headers=headers,
+                        transport=transport,
+                        timeout_sec=timeout_sec,
+                    ),
+                    timeout=timeout_sec + 2,
+                )
+            except Exception as exc:
+                raise AppError(
+                    f"Unable to connect to MCP provider '{provider.name}'",
+                    error_code="mcp_connection_error",
+                    status_code=502,
+                ) from exc
 
         return McpDiscoveryResponse(
             provider_id=provider.id,
@@ -172,15 +142,17 @@ class McpIntegrationService:
                     McpDiscoveredToolOut(
                         name=t.name,
                         description=t.description,
-                        input_schema=dict(getattr(t, "input_schema", None) or {}),
+                        input_schema=dict(
+                            getattr(t, "inputSchema", None)
+                            or getattr(t, "input_schema", None)
+                            or {}
+                        ),
                     )
                     for t in result.tools
                 ]
 
         async with (
-            sse_client(
-                url=endpoint_url, headers=headers or None, timeout=timeout_sec
-            ) as streams,
+            sse_client(url=endpoint_url, headers=headers or None, timeout=timeout_sec) as streams,
             ClientSession(streams[0], streams[1]) as mcp_session,
         ):
             await mcp_session.initialize()
@@ -189,7 +161,9 @@ class McpIntegrationService:
                 McpDiscoveredToolOut(
                     name=t.name,
                     description=t.description,
-                    input_schema=dict(getattr(t, "input_schema", None) or {}),
+                    input_schema=dict(
+                        getattr(t, "inputSchema", None) or getattr(t, "input_schema", None) or {}
+                    ),
                 )
                 for t in result.tools
             ]
@@ -220,6 +194,17 @@ class McpIntegrationService:
         seen: set[tuple[uuid.UUID | None, str]] = set()
         models: list[AgentToolPermission] = []
         for item in items:
+            if item.provider_config_id is None:
+                raise ValidationDomainError("Tool permissions require an external provider")
+            from jsonschema import Draft202012Validator
+            from jsonschema.exceptions import SchemaError
+
+            try:
+                Draft202012Validator.check_schema(item.allowed_args_schema_json)
+            except SchemaError as exc:
+                raise ValidationDomainError(
+                    "Tool argument rules must be a valid JSON schema"
+                ) from exc
             key = (item.provider_config_id, item.tool_name.strip())
             if key in seen:
                 continue
@@ -229,7 +214,11 @@ class McpIntegrationService:
                 provider = await self._provider_repo.get_provider(
                     organization_id, item.provider_config_id
                 )
-                if not provider:
+                if (
+                    not provider
+                    or not provider.is_active
+                    or provider.category not in {"mcp", "composio"}
+                ):
                     raise ValidationDomainError(
                         f"Provider {item.provider_config_id} not found for this organization"
                     )

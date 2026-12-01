@@ -29,7 +29,12 @@ const initialState: CallState = {
 // Async Thunk: Start WebRTC Sandbox Call Session
 export const startSandboxSession = createAsyncThunk<
   SandboxSession,
-  { agentId: string; participantName?: string; languageOverride?: string | null },
+  {
+    agentId: string;
+    participantName?: string;
+    languageOverride?: string | null;
+    initialMessage?: string | null;
+  },
   { rejectValue: string }
 >("call/startSandboxSession", async (payload, { rejectWithValue }) => {
   try {
@@ -37,6 +42,7 @@ export const startSandboxSession = createAsyncThunk<
       agent_id: payload.agentId,
       participant_name: payload.participantName || "Studio Tester",
       language_override: payload.languageOverride || null,
+      initial_message: payload.initialMessage || null,
     });
     return data;
   } catch (error) {
@@ -71,9 +77,6 @@ export const callSlice = createSlice({
     },
     setCallStatus: (state, action: PayloadAction<string>) => {
       state.callStatus = action.payload;
-      if (action.payload !== "in_progress" && action.payload !== "connecting") {
-        // preserve timer if needed or reset when idle
-      }
     },
     setCurrentStage: (state, action: PayloadAction<string>) => {
       state.currentStage = action.payload;

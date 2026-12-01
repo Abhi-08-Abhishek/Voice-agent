@@ -5,7 +5,7 @@ import uuid
 from contextlib import asynccontextmanager
 
 import structlog
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.v1.router import api_v1_router
@@ -17,12 +17,14 @@ from app.db.session import dispose_engine
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI):
-    """Manage startup logging and clean database engine disposal on shutdown."""
-    settings = get_settings()
+async def lifespan(app: FastAPI):
+    """Configure logging and release database connections."""
+    settings = app.state.settings
     configure_logging(debug=settings.debug)
-    yield
-    await dispose_engine()
+    try:
+        yield
+    finally:
+        await dispose_engine()
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -35,6 +37,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         redoc_url="/redoc" if app_settings.app_env != "production" else None,
         lifespan=lifespan,
     )
+    app.state.settings = app_settings
+    if settings is not None:
+        app.dependency_overrides[get_settings] = lambda: app_settings
 
     @app.middleware("http")
     async def security_and_observability_middleware(request: Request, call_next):
@@ -47,7 +52,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         metrics_registry.observe_http_request(
             method=request.method,
-            path=request.url.path,
+            path=getattr(request.scope.get("route"), "path", "unmatched"),
             status_code=response.status_code,
             duration_seconds=elapsed,
         )
@@ -66,6 +71,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @app.middleware("http")
+    async def public_widget_cors_middleware(request: Request, call_next):
+        """Allow cross-origin public widget calls; endpoint enforces per-agent allowed_domains."""
+        if request.url.path.startswith(f"{app_settings.api_v1_prefix}/public/widget/"):
+            origin = request.headers.get("origin") or "*"
+            if request.method == "OPTIONS":
+                return Response(
+                    status_code=204,
+                    headers={
+                        "Access-Control-Allow-Origin": origin,
+                        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+                        "Access-Control-Allow-Headers": "Content-Type, Authorization",
+                        "Access-Control-Max-Age": "600",
+                    },
+                )
+            response = await call_next(request)
+            response.headers["Access-Control-Allow-Origin"] = origin
+            return response
+        return await call_next(request)
 
     register_exception_handlers(app)
     app.include_router(api_v1_router, prefix=app_settings.api_v1_prefix)

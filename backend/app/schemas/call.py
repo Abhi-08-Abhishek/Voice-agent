@@ -2,9 +2,54 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from app.schemas.knowledge import KnowledgeGraphMatchOut, KnowledgeSearchMatchOut
+
+
+class ChatCardOut(BaseModel):
+    entity_key: str
+    title: str
+    subtitle: str
+    entity_type: str
+    price: float | None = None
+    currency: str | None = None
+    in_stock: bool | None = None
+    action_url: str | None = None
+    relations: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class SandboxChatRequest(BaseModel):
+    agent_id: uuid.UUID
+    message: str = Field(min_length=1, max_length=4000)
+    call_session_id: uuid.UUID | None = None
+    lead_id: uuid.UUID | None = None
+
+
+class ToolExecutionTraceOut(BaseModel):
+    tool_name: str
+    provider_type: str
+    status: str
+    latency_ms: int
+
+
+class SandboxChatOut(BaseModel):
+    call_session_id: uuid.UUID
+    reply: str
+    cards: list[ChatCardOut] = Field(default_factory=list)
+    retrieval_mode: str
+    rag_ms: int
+    vector_ms: int = 0
+    graph_ms: int = 0
+    vector_hits: list[KnowledgeSearchMatchOut] = Field(default_factory=list)
+    graph_hits: list[KnowledgeGraphMatchOut] = Field(default_factory=list)
+    memory_hydrated: bool = False
+    llm_provider: str
+    llm_model: str
+    latency_ms: int
+    tools_used: list[ToolExecutionTraceOut] = Field(default_factory=list)
 
 
 class SandboxSessionRequest(BaseModel):
@@ -12,6 +57,7 @@ class SandboxSessionRequest(BaseModel):
     lead_id: uuid.UUID | None = None
     participant_name: str = Field(default="Browser Tester", min_length=1, max_length=100)
     language_override: str | None = Field(default=None, max_length=32)
+    initial_message: str | None = Field(default=None, max_length=2000)
 
 
 class SandboxSessionOut(BaseModel):
@@ -49,6 +95,9 @@ class CallOutcomeOut(BaseModel):
     summary: str | None
     next_step: str | None
     follow_up_date: datetime | None
+    qa_score: int | None = None
+    qa_rubric_json: dict[str, Any] | None = None
+    qa_evaluated_at: datetime | None = None
 
 
 class CallQualificationOut(BaseModel):
@@ -73,7 +122,7 @@ class CallUsageMetricOut(BaseModel):
     sip_minutes: float
     p50_turn_latency_ms: int | None
     p95_turn_latency_ms: int | None
-    measured_cost_usd: float
+    measured_cost_usd: float | None
     cost_is_estimated: bool
 
 
@@ -128,7 +177,7 @@ class CallRecordingOut(BaseModel):
     format: str
     duration_seconds: int
     size_bytes: int
-    is_encrypted: bool
+    is_encrypted: bool | None
     retention_until: datetime | None
     playback_url: str | None = None
 
@@ -152,6 +201,13 @@ class CallAppointmentOut(BaseModel):
     created_at: datetime
 
 
+class CallAppointmentUpdate(BaseModel):
+    status: Literal["confirmed", "completed", "cancelled", "rescheduled"] | None = None
+    scheduled_start: datetime | None = None
+    scheduled_end: datetime | None = None
+    notes: str | None = Field(default=None, max_length=2000)
+
+
 class CallSessionDetailOut(CallSessionOut):
     transcripts: list[TranscriptSegmentOut] = Field(default_factory=list)
     outcome: CallOutcomeOut | None = None
@@ -163,7 +219,11 @@ class CallSessionDetailOut(CallSessionOut):
 
 
 class WhisperRequest(BaseModel):
-    guidance: str = Field(min_length=1, max_length=1000, description="Guidance to inject into the live voice agent context")
+    guidance: str = Field(
+        min_length=1,
+        max_length=1000,
+        description="Guidance to inject into the live voice agent context",
+    )
 
 
 class SupervisorActionOut(BaseModel):

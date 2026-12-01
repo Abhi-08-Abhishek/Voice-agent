@@ -44,9 +44,7 @@ async def list_campaigns(
     )
     return PaginatedResponse(
         items=items,
-        meta=PaginationMeta(
-            page=page, page_size=page_size, total=total, total_pages=total_pages
-        ),
+        meta=PaginationMeta(page=page, page_size=page_size, total=total, total_pages=total_pages),
     )
 
 
@@ -137,9 +135,7 @@ async def list_campaign_leads(
     )
     return PaginatedResponse(
         items=items,
-        meta=PaginationMeta(
-            page=page, page_size=page_size, total=total, total_pages=total_pages
-        ),
+        meta=PaginationMeta(page=page, page_size=page_size, total=total, total_pages=total_pages),
     )
 
 

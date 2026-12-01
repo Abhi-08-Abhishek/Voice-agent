@@ -13,9 +13,7 @@ class ProviderConfiguration(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     """Encrypted organization-level configuration for STT, TTS, LLM, Realtime, and MCP/CRM."""
 
     __tablename__ = "provider_configurations"
-    __table_args__ = (
-        Index("ix_provider_org_category", "organization_id", "category"),
-    )
+    __table_args__ = (Index("ix_provider_org_category", "organization_id", "category"),)
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
@@ -24,7 +22,7 @@ class ProviderConfiguration(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         index=True,
     )
     name: Mapped[str] = mapped_column(String(120), nullable=False)
-    # stt | tts | llm | realtime | mcp | crm
+    # stt | tts | llm | realtime | mcp | crm | composio | graph
     category: Mapped[str] = mapped_column(String(32), nullable=False)
     provider_key: Mapped[str] = mapped_column(String(64), nullable=False)
     encrypted_credentials: Mapped[str] = mapped_column(Text, nullable=False)
@@ -40,9 +38,7 @@ class TelephonyTrunk(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     """Twilio Elastic SIP or BYOC SIP trunk configuration per organization."""
 
     __tablename__ = "telephony_trunks"
-    __table_args__ = (
-        Index("ix_trunks_org_active", "organization_id", "is_active"),
-    )
+    __table_args__ = (Index("ix_trunks_org_active", "organization_id", "is_active"),)
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
@@ -60,8 +56,6 @@ class TelephonyTrunk(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     cps_limit: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
     max_concurrent_calls: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
     encrypted_auth_json: Mapped[str] = mapped_column(Text, nullable=False)
-    auth_hint_json: Mapped[dict[str, str]] = mapped_column(
-        JSONType, default=dict, nullable=False
-    )
+    auth_hint_json: Mapped[dict[str, str]] = mapped_column(JSONType, default=dict, nullable=False)
     config_json: Mapped[dict[str, Any]] = mapped_column(JSONType, default=dict, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)

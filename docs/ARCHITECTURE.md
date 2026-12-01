@@ -1,73 +1,97 @@
-# System Architecture
+# Architecture
 
-## 1. Runtime Topology (Modular Monolith + Purpose-Built Workers)
+The API, background worker, and voice worker share one Python codebase and PostgreSQL schema. They run as separate processes so voice audio processing does not block HTTP requests or scheduled jobs.
 
-To avoid microservice overhead while isolating real-time audio from HTTP request handling and outbound dialer spikes, the platform uses **three backend processes** sharing domain models and configuration, plus a Next.js SaaS frontend:
+## Containers
 
 ```mermaid
-flowchart TB
-    User["SaaS User (Next.js Dashboard)"] -->|REST / WebSocket| API["FastAPI Control Plane"]
-    BrowserCaller["Browser Sandbox (WebRTC)"] <-->|Audio| LK["LiveKit Server (WebRTC + SIP)"]
-    PSTN["Customer PSTN Phone"] <-->|SIP / RTP| Twilio["Twilio Elastic SIP Trunk"]
-    Twilio <-->|SIP Trunk| LK
-
-    LK <-->|Audio + Events| Worker["LiveKit Voice Agent Worker (AgentSession)"]
-    LK -->|Audio Egress| S3["Encrypted Object Storage (S3 / MinIO)"]
-
-    API <--> PG["PostgreSQL 16 + pgvector"]
-    API <--> Redis["Redis 7 (Cache / Idempotency / ARQ)"]
-    Worker <--> PG
-    Worker <--> Redis
-
-    ARQ["ARQ Background Worker (Dialer / RAG / Post-Call MCP)"] <--> PG
-    ARQ <--> Redis
-    ARQ -->|Dispatch Outbound Call| LK
-
-    Worker -->|OTel Traces| Langfuse["Langfuse + OTel Collector"]
-    Worker -->|RAG Query| PG
-    Worker -->|Scoped Tools| MCP["External MCP Servers (CRM / Gmail / Sheets / Calendar)"]
+flowchart LR
+    browser["Dashboard and visitor browser"] --> frontend["Next.js :3000"]
+    browser --> api["FastAPI :8000"]
+    frontend --> api
+    browser <-->|"WebRTC audio"| livekit["LiveKit"]
+    carrier["SIP carrier and customer phone"] <-->|"SIP and RTP"| sip["LiveKit SIP"]
+    sip <--> livekit
+    livekit <-->|"Audio and dispatch"| voice["Voice worker"]
+    api --> postgres["PostgreSQL 16 with pgvector"]
+    voice --> postgres
+    background["ARQ background worker"] --> postgres
+    api <--> redis["Redis"]
+    voice <--> redis
+    background <--> redis
+    api --> livekit
+    background --> livekit
+    voice --> providers["Configured AI and external tool providers"]
+    api --> providers
+    background --> providers
+    livekit --> egress["LiveKit Egress"]
+    egress --> storage["S3 or local MinIO recordings"]
+    api --> storage
+    api --> documents["Shared document volume"]
+    background --> documents
 ```
 
-## 2. Component Responsibilities
+The default Compose services are PostgreSQL and Redis. Profile `app` adds application processes; `local-media` adds LiveKit, SIP, and Egress; `local-storage` adds MinIO and bucket initialization. Cloud media and storage can replace the local profiles. Internal service URLs and browser-accessible URLs are configured separately.
 
-1. **FastAPI Control Plane (`backend/`)**
-   - JWT auth, Argon2id hashing, RBAC (`owner`, `admin`, `operator`, `viewer`), and organization tenant isolation.
-   - CRUD APIs for Agents (with `agent_versions`), Encrypted Provider Credentials, Twilio SIP Trunks, Knowledge Bases, Leads, Campaigns, Call History, and Analytics.
-   - LiveKit WebRTC token issuance for browser testing (`/api/v1/sandbox/session`).
-   - WebSocket hub fanning out live transcript segments & stage changes from Redis Pub/Sub to the Live Calls UI.
-   - Verified Twilio & LiveKit webhook ingestion.
+## Outbound call
 
-2. **LiveKit Voice Agent Worker (`worker-voice/` — Phase 2)**
-   - Runs `livekit-agents >= 1.x` (`AgentSession`).
-   - Loads DB-driven `AgentVersion` + `TelephonyTrunk` + decrypted provider credentials on session start.
-   - Executes real-time audio pipeline: VAD, semantic turn detection, streaming STT → LLM / Workflow → streaming TTS, and barge-in cancellation.
-   - Executes fast read tools (RAG search, calendar availability) in-call and enqueues slow consequential writes (Gmail, Google Sheets, CRM sync) onto ARQ with idempotency keys.
+```mermaid
+sequenceDiagram
+    participant Dashboard
+    participant API
+    participant Database
+    participant Redis
+    participant LiveKit
+    participant VoiceWorker
+    participant Carrier
+    Dashboard->>API: Request call with selected agent and trunk
+    API->>Database: Validate tenant, consent, suppression, calling window
+    API->>Database: Lock capacity and reserve call with agent version
+    API->>Redis: Atomically enforce trunk calls per second
+    API->>Database: Commit reservation before dialing
+    API->>LiveKit: Create room, dispatch metadata, SIP participant
+    LiveKit->>Carrier: Dial destination
+    LiveKit->>VoiceWorker: Dispatch selected immutable agent version
+    VoiceWorker->>Database: Load saved providers, workflow, knowledge permissions
+    VoiceWorker->>LiveKit: Stream agent audio
+    LiveKit-->>Dashboard: Call lifecycle and audio events
+    VoiceWorker->>Database: Persist ordered transcripts and actual outcomes
+    VoiceWorker->>Redis: Queue post-call jobs after final transcript writes
+```
 
-3. **ARQ Background Worker (`backend/app/workers/arq_worker.py` — Phase 3/5)**
-   - Launched via `uv run arq app.workers.arq_worker.WorkerSettings` cleanly reusing domain models, cipher, and ingestion services.
-   - **Knowledge Ingestion:** Parses uploaded docs, chunks text, generates embeddings, and upserts into `knowledge_chunks` (`pgvector`).
-   - **Campaign Dialer:** Evaluates calling windows, consent, DND/suppression, attempt caps, and SIP trunk CPS limits before invoking LiveKit SIP outbound calls.
-   - **Post-Call Processor & Reaper:** Persists outcomes, executes async MCP/CRM updates, and reaps stale/orphaned active call records.
+Campaigns use the same dialing service. Each campaign lead is claimed under a database lock before an attempt is committed. Trunk capacity is shared across campaigns. If carrier dispatch times out, the call remains reserved with an unknown outcome; a retry requires reconciliation. The reaper confirms the old room has ended before releasing the attempt.
 
-4. **Next.js Frontend (`frontend/` — Phase 2+)**
-   - Clean light-mode SaaS dashboard built with App Router, React, TypeScript, and Tailwind CSS.
+Inbound webhook handling and the voice worker share one session resolver. It requires an unambiguous trunk and its configured active agent. Concurrent events create one call, using the unique room constraint.
 
-## 3. Twilio Elastic SIP ↔ LiveKit SIP Integration
+## External tool approval
 
-- LiveKit acts as the WebRTC/SIP media bridge; Twilio terminates PSTN numbers.
-- **Inbound Calls:** Twilio number → Twilio Elastic SIP Trunk Origination → LiveKit Inbound Trunk + Dispatch Rule → assigns room & dispatches `AgentSession` with `Participant.Kind.SIP` metadata (`sip.phoneNumber`, `sip.callID`).
-- **Outbound Calls:** ARQ Dialer validates compliance gate → creates `CallSession` → calls LiveKit `CreateSIPParticipant` using `TelephonyTrunk` config → Twilio Elastic SIP Termination → customer phone.
-- **Human Handoff:**
-  - *SIP Transfer:* `TransferSIPParticipant` (cold or warm transfer to human agent PSTN/SIP URI).
-  - *Browser Takeover:* Supervisor joins the LiveKit room from the Live Calls dashboard via WebRTC.
-- **Recordings:** LiveKit Egress records room audio directly to S3/MinIO (`SSE-S3` / KMS encrypted), storing only metadata + presigned playback URLs in `call_recordings`.
+```mermaid
+sequenceDiagram
+    participant Caller
+    participant Agent
+    participant ToolRegistry
+    participant Database
+    participant Operator
+    participant Provider
+    Caller->>Agent: Request a business action
+    Agent->>ToolRegistry: Tool name and exact arguments
+    ToolRegistry->>Database: Check active provider, permission, argument schema
+    ToolRegistry->>Database: Reserve idempotency key and pending action
+    ToolRegistry-->>Agent: Approval pending, action has not executed
+    Operator->>ToolRegistry: Approve stored action from Approvals page
+    ToolRegistry->>Database: Recheck policy, expiry, and atomically claim approval
+    ToolRegistry->>Provider: Execute once with timeout
+    Provider-->>ToolRegistry: Actual result
+    ToolRegistry->>Database: Persist success, failure, or unknown outcome
+    ToolRegistry-->>Agent: Recorded outcome
+```
 
-## 4. Security & India Regulatory Boundaries
+Chat and voice use `ChatToolRegistry` for external actions. The voice bridge only adapts its schemas to LiveKit. Disabled tools are blocked. `confirm_verbal` requires an actual caller confirmation; `require_human` uses the operator queue. Repeated identical writes reuse the recorded result. Timed-out writes stay unknown and are not blindly repeated.
 
-- **Secrets:** Provider API keys & Twilio Auth Tokens encrypted with `ENCRYPTION_KEY` (Fernet locally; KMS envelope ready for production). Never exposed in plaintext via API or logs.
-- **Tenant Isolation:** Every business table includes `organization_id`; all repository queries enforce `organization_id == current_user.organization_id`.
-- **India Compliance (`ap-south-1`):**
-  - Pin LiveKit media nodes, S3 buckets, and SIP regional endpoints to India (`ap-south-1` Mumbai) when serving Indian `+91` PSTN traffic.
-  - Pre-call compliance gate checks explicit `consent_records`, `suppression_list`, IST/lead-timezone calling hours, and `campaign_type` (`promotional_140`, `transactional_160`, `internal_test`) + `dlt_entity_id`.
-  - Agents disclose AI identity in greetings and honor instant opt-out via voice intent or DTMF `Press 9`.
-  - DPDP Act 2023 support: retention windows and PII redaction/erasure tasks on leads, transcripts, and recordings.
+## Visitor sessions and memory
+
+Public embed routes bypass Clerk middleware so visitor pages do not trigger dashboard login handshakes. A widget visitor receives a short-lived signed token scoped to its tenant, agent, and visitor ID. Call ownership is checked on resume and end requests. Rate limits and voice capacity apply before provider calls. Allowed embedding domains are enforced through the iframe page's CSP.
+
+Visitor-supplied email and phone values are unverified contact claims. They do not attach an existing customer record or load its memory. A chat-to-voice switch carries bounded history from the same visitor, wrapped as untrusted conversation data.
+
+Customer memory requires an active lead. Post-call consolidation and QA run through ARQ after session completion, with database guards against duplicate work and erased calls. Erasure clears derived memory, tool payloads, appointments, and related audit payloads. Recording deletion remains queued until storage confirms removal.

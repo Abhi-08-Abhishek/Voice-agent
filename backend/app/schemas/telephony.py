@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import uuid
-from typing import Any, Literal
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.schemas.common import CallingHours
 from app.schemas.lead import E164_REGEX, CallComplianceType
 
 
@@ -15,7 +16,7 @@ class OutboundCallRequest(BaseModel):
     to_number: str | None = Field(default=None, pattern=E164_REGEX)
     call_type: CallComplianceType = "promotional_140"
     language_override: str | None = Field(default=None, max_length=32)
-    calling_hours_json: dict[str, Any] = Field(default_factory=dict)
+    calling_hours_json: CallingHours = Field(default_factory=dict)
     bypass_calling_hours: bool = False
     record_call: bool = True
 
@@ -71,4 +72,3 @@ class DetectNumberOut(BaseModel):
     phone_number: str | None
     detected: bool
     message: str
-

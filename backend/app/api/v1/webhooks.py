@@ -2,29 +2,24 @@ from __future__ import annotations
 
 import contextlib
 import json
-import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Request
 from livekit import api
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_livekit_gateway
 from app.core.config import Settings, get_settings
 from app.core.exceptions import ForbiddenError, ValidationDomainError
 from app.core.security import SecretCipher
-from app.db.models.agent import Agent
-from app.db.models.call import CallSession
 from app.db.session import get_db_session
-from app.repositories.agent_repo import AgentRepository
 from app.repositories.call_repo import CallRepository
-from app.repositories.lead_repo import LeadRepository
 from app.repositories.provider_repo import ProviderRepository
 from app.services.campaign_service import CampaignService
 from app.services.telephony_service import (
     LiveKitGateway,
+    TelephonyService,
     publish_live_call_event,
     verify_twilio_signature,
 )
@@ -104,12 +99,16 @@ async def handle_twilio_webhook(
     if not call_session:
         return {"status": "ignored", "reason": "matching_call_session_not_found"}
 
+    if call_session.termination_reason in {"data_erased", "data_expired"}:
+        return {"status": "ignored", "reason": "session_erased"}
     if call_sid and not call_session.twilio_call_sid:
         call_session.twilio_call_sid = call_sid
     if sip_call_id and not call_session.sip_call_id:
         call_session.sip_call_id = sip_call_id
 
     mapped_status = _TWILIO_STATUS_MAP.get(raw_status)
+    if call_session.status in {"completed", "transferred", "failed", "busy", "no_answer"}:
+        return {"status": "ignored", "reason": "session_already_terminal"}
     answered_by = params.get("AnsweredBy", "").strip().lower()
     is_amd_machine = answered_by in _AMD_MACHINE_RESULTS
     now = datetime.now(UTC)
@@ -152,42 +151,6 @@ async def handle_twilio_webhook(
     return {"status": "processed", "call_session_id": str(call_session.id)}
 
 
-async def _find_inbound_agent(
-    session: AsyncSession,
-    *,
-    organization_id: uuid.UUID,
-    configured_agent_id: str | None,
-) -> Agent | None:
-    agent_repo = AgentRepository(session)
-    if configured_agent_id:
-        try:
-            agent_uuid = uuid.UUID(str(configured_agent_id))
-            matched = await agent_repo.get_agent(
-                organization_id, agent_uuid, with_active_version=True
-            )
-            if matched and matched.active_version and matched.deleted_at is None:
-                return matched
-        except ValueError:
-            pass
-
-    stmt = (
-        select(Agent)
-        .where(
-            Agent.organization_id == organization_id,
-            Agent.deleted_at.is_(None),
-            Agent.active_version_id.is_not(None),
-        )
-        .order_by(Agent.created_at.desc())
-        .limit(1)
-    )
-    fallback = (await session.execute(stmt)).scalar_one_or_none()
-    if fallback:
-        return await agent_repo.get_agent(
-            organization_id, fallback.id, with_active_version=True
-        )
-    return None
-
-
 @router.post("/livekit")
 async def handle_livekit_webhook(
     request: Request,
@@ -223,8 +186,6 @@ async def handle_livekit_webhook(
     room_obj = payload.get("room") or {}
     room_name = str(room_obj.get("name", ""))
     call_repo = CallRepository(session)
-    provider_repo = ProviderRepository(session)
-    lead_repo = LeadRepository(session)
     now = datetime.now(UTC)
 
     if event_type == "participant_joined" and room_name:
@@ -242,43 +203,18 @@ async def handle_livekit_webhook(
             caller_num = attrs.get("sip.phoneNumber")
             sip_call_id = attrs.get("sip.callID")
 
-            trunk = await provider_repo.find_trunk_for_inbound_webhook(
-                livekit_trunk_id=lk_trunk_id,
+            call_session = await TelephonyService(session, settings).resolve_inbound_session(
+                room_name=room_name,
+                sip_trunk_id=lk_trunk_id,
                 called_number=called_num,
+                caller_phone=caller_num,
+                sip_call_id=sip_call_id,
             )
-            if trunk:
-                agent = await _find_inbound_agent(
-                    session,
-                    organization_id=trunk.organization_id,
-                    configured_agent_id=trunk.config_json.get("inbound_agent_id"),
-                )
-                if agent and agent.active_version:
-                    matched_lead = (
-                        await lead_repo.get_lead_by_phone(trunk.organization_id, caller_num)
-                        if caller_num
-                        else None
-                    )
-                    call_session = CallSession(
-                        organization_id=trunk.organization_id,
-                        agent_id=agent.id,
-                        agent_version_id=agent.active_version.id,
-                        lead_id=matched_lead.id if matched_lead else None,
-                        telephony_trunk_id=trunk.id,
-                        direction="inbound",
-                        livekit_room_name=room_name,
-                        sip_call_id=sip_call_id,
-                        from_number=caller_num,
-                        to_number=called_num or trunk.caller_id,
-                        current_stage="INTRODUCTION",
-                        status="in_progress",
-                        answered_at=now,
-                    )
-                    call_repo.add_call_session(call_session)
-                    await session.commit()
-                    return {
-                        "status": "inbound_created",
-                        "call_session_id": str(call_session.id),
-                    }
+            if call_session:
+                call_session.status = "in_progress"
+                call_session.answered_at = now
+                await session.commit()
+                return {"status": "inbound_created", "call_session_id": str(call_session.id)}
         elif call_session is not None and is_sip:
             if attrs.get("sip.callID") and not call_session.sip_call_id:
                 call_session.sip_call_id = str(attrs["sip.callID"])
@@ -331,58 +267,10 @@ async def handle_livekit_webhook(
                     dur = first.get("duration")
                     if dur:
                         # LiveKit egress duration is nanoseconds in proto
-                        dur_val = int(dur)
-                        rec.duration_seconds = (
-                            dur_val // 1_000_000_000 if dur_val > 1_000_000 else dur_val
-                        )
+                        rec.duration_seconds = int(dur) // 1_000_000_000
                     size = first.get("size")
                     if size:
                         rec.size_bytes = int(size)
                 await session.commit()
 
     return {"status": "processed", "event": event_type}
-
-
-@router.api_route("/twiml/outbound", methods=["GET", "POST"])
-async def get_outbound_twiml(
-    request: Request,
-    call_session_id: str | None = None,
-    session: AsyncSession = Depends(get_db_session),
-    settings: Settings = Depends(get_settings),
-) -> Response:
-    """Dynamic TwiML endpoint for Twilio outbound calls to connect to LiveKit Cloud SIP trunk."""
-    caller_id = ""
-    if call_session_id:
-        try:
-            call_uuid = uuid.UUID(call_session_id)
-            call_repo = CallRepository(session)
-            call = await call_repo.get_call_session(call_uuid)
-            if call and call.from_number:
-                caller_id = call.from_number
-        except Exception:
-            pass
-
-    if not caller_id:
-        from app.db.models.provider import TelephonyTrunk
-
-        stmt = select(TelephonyTrunk).where(TelephonyTrunk.is_active.is_(True)).limit(1)
-        res = await session.execute(stmt)
-        active_trunk = res.scalar_one_or_none()
-        if active_trunk and active_trunk.caller_id:
-            caller_id = active_trunk.caller_id
-
-    lk_raw = settings.livekit_url.replace("wss://", "").replace("https://", "").split("/")[0]
-    lk_project = lk_raw.split(".")[0]
-    sip_host = f"{lk_project}.sip.livekit.cloud"
-
-    sip_uri = f"sip:{caller_id}@{sip_host};transport=tcp"
-    greeting = "Hello! This is Aayna from Acme Sales. Connecting you now."
-    xml_content = f"""<?xml version="1.0" encoding="UTF-8"?>
-<Response>
-    <Say voice="Google.en-IN-Neural2-A">{greeting}</Say>
-    <Dial timeout="30">
-        <Sip>{sip_uri}</Sip>
-    </Dial>
-</Response>"""
-    return Response(content=xml_content, media_type="application/xml")
-
